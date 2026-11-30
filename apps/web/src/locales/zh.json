@@ -1,4 +1,9 @@
 {
+  "reviewBlock.loading": "正在加载复习内容…",
+  "reviewBlock.disabled": "此安装尚未启用智能复习。",
+  "reviewBlock.loadFailed": "无法加载复习内容，请重试。",
+  "reviewBlock.retry": "重试",
+  "reviewBlock.empty": "暂时没有需要复习的概念，当前复习已完成。",
   "lang.english": "English",
   "lang.chinese": "中文",
   "lang.bilingual": "双语 / 混合",

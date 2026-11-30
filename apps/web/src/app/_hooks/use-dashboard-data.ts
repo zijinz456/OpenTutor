@@ -8,6 +8,7 @@ import {
   getCourseProgress,
   getKnowledgeGraph,
   getReviewSession,
+  getFeatureFlags,
   listAgentTasks,
   approveAgentTask,
   rejectAgentTask,
@@ -107,6 +108,12 @@ export function useDashboardData() {
     if (courses.length === 0) return;
     let cancelled = false;
     const fetchReviews = async () => {
+      const flags = await getFeatureFlags();
+      if (cancelled) return;
+      if (!flags.lector) {
+        setReviewSummaries([]);
+        return;
+      }
       const results = await Promise.allSettled(
         courses.map(async (course) => {
           const session = await getReviewSession(course.id, 50);
@@ -127,7 +134,9 @@ export function useDashboardData() {
       summaries.sort((a, b) => b.overdueCount - a.overdueCount);
       setReviewSummaries(summaries);
     };
-    fetchReviews();
+    void fetchReviews().catch((error) => {
+      if (!cancelled) console.error("[Dashboard] review capability check failed:", error);
+    });
     return () => { cancelled = true; };
   }, [courses]);
 
