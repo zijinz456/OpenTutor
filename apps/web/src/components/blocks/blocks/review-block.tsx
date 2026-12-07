@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { RotateCcw, ArrowRight } from "lucide-react";
 import type { BlockComponentProps } from "@/lib/block-system/registry";
-import type { ReviewItem } from "@/lib/api";
+import { getFeatureFlags, getReviewSession, type ReviewItem } from "@/lib/api";
+import { useT } from "@/lib/i18n-context";
 
 const URGENCY_COLORS: Record<string, string> = {
   overdue: "bg-red-100 text-red-700",
@@ -14,26 +15,58 @@ const URGENCY_COLORS: Record<string, string> = {
 };
 
 export default function ReviewBlock({ courseId }: BlockComponentProps) {
-  const [items, setItems] = useState<ReviewItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const t = useT();
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{
+    courseId: string;
+    attempt: number;
+    status: "ready" | "disabled" | "error";
+    items: ReviewItem[];
+  } | null>(null);
+  const current = result?.courseId === courseId && result.attempt === attempt ? result : null;
+  const loading = current === null;
+  const items = current?.items ?? [];
 
   useEffect(() => {
     let cancelled = false;
-    import("@/lib/api").then(({ getReviewSession }) => {
-      if (cancelled) return;
-      getReviewSession(courseId, 5)
-        .then((session) => { if (!cancelled) setItems(session.items ?? []); })
-        .catch((e) => console.error("[ReviewBlock] fetch failed:", e))
-        .finally(() => { if (!cancelled) setLoading(false); });
-    });
+    const load = async () => {
+      try {
+        const flags = await getFeatureFlags();
+        if (cancelled) return;
+        if (!flags.lector) {
+          setResult({ courseId, attempt, status: "disabled", items: [] });
+          return;
+        }
+        const session = await getReviewSession(courseId, 5);
+        if (!cancelled) setResult({ courseId, attempt, status: "ready", items: session.items });
+      } catch {
+        if (!cancelled) setResult({ courseId, attempt, status: "error", items: [] });
+      }
+    };
+    void load();
     return () => { cancelled = true; };
-  }, [courseId]);
+  }, [courseId, attempt]);
 
   if (loading) {
     return (
       <div role="status" aria-live="polite" className="flex items-center justify-center py-8 text-xs text-muted-foreground">
         <RotateCcw className="size-3.5 animate-spin mr-2" />
-        Loading review...
+        {t("reviewBlock.loading")}
+      </div>
+    );
+  }
+
+  if (current?.status === "disabled") {
+    return <p className="text-center py-8 text-xs text-muted-foreground">{t("reviewBlock.disabled")}</p>;
+  }
+
+  if (current?.status === "error") {
+    return (
+      <div className="text-center py-8 text-xs text-muted-foreground">
+        <p role="alert">{t("reviewBlock.loadFailed")}</p>
+        <button type="button" onClick={() => setAttempt((value) => value + 1)} className="mt-3 text-brand hover:underline">
+          {t("reviewBlock.retry")}
+        </button>
       </div>
     );
   }
@@ -41,7 +74,7 @@ export default function ReviewBlock({ courseId }: BlockComponentProps) {
   if (items.length === 0) {
     return (
       <div className="text-center py-8 text-xs text-muted-foreground">
-        No concepts to review right now. You&apos;re all caught up!
+        {t("reviewBlock.empty")}
       </div>
     );
   }

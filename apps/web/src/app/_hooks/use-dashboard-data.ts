@@ -8,6 +8,7 @@ import {
   getCourseProgress,
   getKnowledgeGraph,
   getReviewSession,
+  getFeatureFlags,
   listAgentTasks,
   approveAgentTask,
   rejectAgentTask,
@@ -70,18 +71,15 @@ export function useDashboardData() {
   const totalRunningTasks = courses.reduce((sum, c) => sum + (c.pending_task_count ?? 0), 0);
   const totalUrgentReviews = reviewSummaries.reduce((s, r) => s + r.overdueCount + r.urgentCount, 0);
 
-  // Onboarding + single-course redirect (only after initial fetch completes)
+  // Route new users to setup after a successful initial course fetch.
   const [fetchTriggered, setFetchTriggered] = useState(false);
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (!fetchTriggered || loading) return; // wait for initial fetch to complete
+    if (!fetchTriggered || loading || error) return;
 
     // If courses exist, mark onboarded and skip setup
     if (courses.length > 0) {
       try { window.localStorage.setItem("opentutor_onboarded", "true"); } catch { /* quota */ }
-      if (courses.length === 1) {
-        router.replace(`/course/${courses[0].id}`);
-      }
       return;
     }
 
@@ -90,7 +88,7 @@ export function useDashboardData() {
     if (!onboarded) {
       router.replace("/setup");
     }
-  }, [router, courses, loading, fetchTriggered]);
+  }, [router, courses, loading, error, fetchTriggered]);
 
   // Load courses and health + init study notifications
   useEffect(() => {
@@ -110,6 +108,12 @@ export function useDashboardData() {
     if (courses.length === 0) return;
     let cancelled = false;
     const fetchReviews = async () => {
+      const flags = await getFeatureFlags();
+      if (cancelled) return;
+      if (!flags.lector) {
+        setReviewSummaries([]);
+        return;
+      }
       const results = await Promise.allSettled(
         courses.map(async (course) => {
           const session = await getReviewSession(course.id, 50);
@@ -130,7 +134,9 @@ export function useDashboardData() {
       summaries.sort((a, b) => b.overdueCount - a.overdueCount);
       setReviewSummaries(summaries);
     };
-    fetchReviews();
+    void fetchReviews().catch((error) => {
+      if (!cancelled) console.error("[Dashboard] review capability check failed:", error);
+    });
     return () => { cancelled = true; };
   }, [courses]);
 
