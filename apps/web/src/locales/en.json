@@ -610,6 +610,7 @@
   "mode.switch": "Switch Mode",
   "mode.current": "Current",
   "mode.confirmSwitch": "Switch to this mode? Your block layout will be replaced with the mode default.",
+  "mode.undoSwitch": "Undo mode change",
   "mode.badge.course_following": "Following",
   "mode.badge.self_paced": "Self-Paced",
   "mode.badge.exam_prep": "Exam Prep",
