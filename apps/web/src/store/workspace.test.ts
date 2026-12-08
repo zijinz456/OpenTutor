@@ -112,6 +112,30 @@ describe("useWorkspaceStore", () => {
       expect(useWorkspaceStore.getState().spaceLayout.blocks).toHaveLength(0);
     });
 
+    it("restores a customized layout and its earlier undo history after a mode switch", () => {
+      const store = useWorkspaceStore.getState;
+      store().addBlock("summary", { focus: "custom" }, "user", "full");
+      store().setSpaceMode("self_paced");
+      const custom = store().spaceLayout;
+      const history = store().layoutHistory;
+      store().setLearningMode("exam_prep");
+      expect(store().spaceLayout.mode).toBe("exam_prep");
+      expect(store().undoLayout()).toBe(true);
+      expect(store().spaceLayout).toEqual(custom);
+      expect(store().layoutHistory).toEqual(history);
+      expect(store().undoLayout()).toBe(true);
+      expect(store().spaceLayout.blocks).toEqual([]);
+    });
+
+    it("bounds history when repeatedly switching learning modes", () => {
+      for (let i = 0; i < 12; i++) {
+        useWorkspaceStore.getState().setLearningMode(i % 2 ? "exam_prep" : "self_paced");
+      }
+      expect(useWorkspaceStore.getState().layoutHistory).toHaveLength(10);
+      for (let i = 0; i < 10; i++) expect(useWorkspaceStore.getState().undoLayout()).toBe(true);
+      expect(useWorkspaceStore.getState().undoLayout()).toBe(false);
+    });
+
     it("returns false when no history", () => {
       const undone = useWorkspaceStore.getState().undoLayout();
       expect(undone).toBe(false);
