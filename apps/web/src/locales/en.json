@@ -919,7 +919,9 @@
 
   "quiz.progressWarning": "Your answer was recorded, but progress tracking may be incomplete.",
   "quiz.ariaLabel": "Quiz question",
-  "quiz.answerOptions": "Answer options",
+  "quiz.answerOptions": "Choose one answer",
+  "quiz.multiSelectOptions": "Choose all that apply",
+  "quiz.fillBlank.ariaLabel": "Fill in the blank",
   "plan.ariaLabel": "Study plan",
   "plan.loadingLabel": "Loading plan",
 

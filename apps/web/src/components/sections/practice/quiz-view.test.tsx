@@ -75,8 +75,9 @@ describe("QuizView", () => {
     vi.mocked(listProblems).mockResolvedValueOnce([textProblem(questionType)]);
     const user = userEvent.setup();
     render(<QuizView courseId="test" />);
-    const input = await screen.findByRole("textbox", { name: "quiz.text.ariaLabel" });
+    const input = await screen.findByRole("textbox", { name: questionType === "fill_blank" ? "quiz.fillBlank.ariaLabel" : "quiz.text.ariaLabel" });
     const submit = screen.getByRole("button", { name: "quiz.text.submit" });
+    expect(input).toHaveAccessibleDescription("Answer text-1");
     expect(input.tagName).toBe(questionType === "fill_blank" ? "INPUT" : "TEXTAREA");
     expect(submit).toBeDisabled();
     await user.type(input, "   ");
@@ -99,7 +100,7 @@ describe("QuizView", () => {
     vi.mocked(submitAnswer).mockRejectedValueOnce(new Error("offline"));
     const user = userEvent.setup();
     render(<QuizView courseId="test" />);
-    const input = await screen.findByRole("textbox", { name: "quiz.text.ariaLabel" });
+    const input = await screen.findByRole("textbox", { name: questionType === "fill_blank" ? "quiz.fillBlank.ariaLabel" : "quiz.text.ariaLabel" });
     await user.type(input, "Blue");
     await user.click(screen.getByRole("button", { name: "quiz.text.submit" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("quiz.submitFailed");
@@ -157,7 +158,7 @@ describe("QuizView", () => {
       currentIdx: 0, score: { correct: 1, total: 1 }, answeredMap: { "text-1": "Blue" }, consecutiveWrong: 0, savedAt: Date.now(),
     });
     render(<QuizView courseId="test" />);
-    const input = await screen.findByRole("textbox", { name: "quiz.text.ariaLabel" });
+    const input = await screen.findByRole("textbox", { name: "quiz.fillBlank.ariaLabel" });
     expect(input).toHaveValue("Blue");
     expect(input).toBeDisabled();
     expect(submitAnswer).not.toHaveBeenCalled();
@@ -193,6 +194,7 @@ describe("QuizView", () => {
     const user = userEvent.setup();
     render(<QuizView courseId="test" />);
     const blue = await screen.findByRole("checkbox", { name: /Blue/ });
+    expect(screen.getByRole("group", { name: "quiz.multiSelectOptions" })).toHaveAccessibleDescription(multiProblem.question);
     const red = screen.getByRole("checkbox", { name: /Red/ });
     const submit = screen.getByRole("button", { name: "quiz.text.submit" });
     expect(submit).toBeDisabled();
@@ -281,7 +283,8 @@ describe("QuizView", () => {
   it("has role=radiogroup for answer options", async () => {
     render(<QuizView courseId="test" />);
     await waitFor(() => screen.getByText("What color is the sky?"));
-    expect(screen.getByRole("radiogroup", { name: "quiz.answerOptions" })).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "quiz.answerOptions" })).toHaveAccessibleDescription("What color is the sky?");
+    expect(screen.getByRole("button", { name: "quiz.generate" })).toBeEnabled();
   });
 
   it("renders answer options as radio buttons", async () => {
@@ -289,6 +292,7 @@ describe("QuizView", () => {
     await waitFor(() => screen.getByText("What color is the sky?"));
     const radios = screen.getAllByRole("radio");
     expect(radios).toHaveLength(3);
+    expect(radios[0]).toHaveAccessibleName("A. Red");
   });
 
   it("selects option and submits answer on click", async () => {

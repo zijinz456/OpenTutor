@@ -48,12 +48,13 @@ export function QuizOptions({
   };
 
   return (
-    <div className="space-y-3" role={multiple ? "group" : "radiogroup"} aria-label={t("quiz.answerOptions")} aria-describedby="quiz-question-text">
+    <div className="space-y-3" role={multiple ? "group" : "radiogroup"} aria-label={t(multiple ? "quiz.multiSelectOptions" : "quiz.answerOptions")} aria-describedby="quiz-question-text">
       {optionKeys.map((key) => (
         <button
           key={key}
           type="button"
           role={multiple ? "checkbox" : "radio"}
+          aria-label={`${key.toUpperCase()}. ${options[key]}`}
           aria-checked={isSelected(key)}
           data-testid={`quiz-option-${key}`}
           disabled={locked}
