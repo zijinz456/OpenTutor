@@ -259,7 +259,7 @@ describe("QuizView", () => {
 
   it("shows loading state initially", async () => {
     render(<QuizView courseId="test" />);
-    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "block.loading" })).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });

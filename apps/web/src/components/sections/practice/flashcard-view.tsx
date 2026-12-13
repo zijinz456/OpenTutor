@@ -17,7 +17,7 @@ import { useWorkspaceStore } from "@/store/workspace";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { AiFeatureBlocked } from "@/components/shared/ai-feature-blocked";
-import { SkeletonCard } from "@/components/ui/skeleton";
+import { BlockSkeleton } from "@/components/shared/block-skeleton";
 import { FlashcardCard } from "./flashcard-card";
 import { useFlashcardPersistence } from "./use-quiz-persistence";
 import { toast } from "sonner";
@@ -199,11 +199,7 @@ export function FlashcardView({
   }, [flipped, submitting, handleRate]);
 
   if (loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center p-8" role="status" aria-live="polite">
-        <SkeletonCard className="w-full max-w-md" />
-      </div>
-    );
+    return <BlockSkeleton type="flashcards" />;
   }
 
   if (cards.length === 0) {

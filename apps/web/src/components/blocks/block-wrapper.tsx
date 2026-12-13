@@ -3,6 +3,7 @@
 import { Suspense, useMemo } from "react";
 import Link from "next/link";
 import { X, Check, Sparkles, Maximize2, AlertTriangle, Lock } from "lucide-react";
+import { BlockSkeleton } from "@/components/shared/block-skeleton";
 import { ErrorBoundary } from "@/components/shared/error-boundary";
 import { BLOCK_REGISTRY } from "@/lib/block-system/registry";
 import type { BlockInstance, BlockType, LearningMode } from "@/lib/block-system/types";
@@ -251,13 +252,7 @@ export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapper
             </div>
           }
         >
-          <Suspense
-            fallback={
-              <div className="flex items-center justify-center h-32 text-sm text-muted-foreground">
-                {t("block.loading")}
-              </div>
-            }
-          >
+          <Suspense fallback={<BlockSkeleton type={block.type} />}>
             <Component
               courseId={courseId}
               blockId={block.id}

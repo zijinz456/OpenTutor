@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { BlockSkeleton } from "@/components/shared/block-skeleton";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -84,6 +85,7 @@ export function NotesSection({
 }: NotesSectionProps) {
   const t = useT();
   const contentTree = useCourseStore((s) => s.contentTree);
+  const [treeLoading, setTreeLoading] = useState(contentTree.length === 0);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
   const { saving, latestBatch, wrapSave } = useBatchManager({
     courseId,
@@ -118,9 +120,13 @@ export function NotesSection({
   const canNext = currentIndex >= 0 && currentIndex < contentNodes.length - 1;
 
   useEffect(() => {
-    if (contentTree.length === 0) {
-      void fetchContentTree(courseId);
-    }
+    if (contentTree.length > 0) return;
+    let cancelled = false;
+    setTreeLoading(true);
+    void fetchContentTree(courseId).finally(() => {
+      if (!cancelled) setTreeLoading(false);
+    });
+    return () => { cancelled = true; };
   }, [courseId, contentTree.length, fetchContentTree]);
 
   // Auto-select first content node if nothing is selected
@@ -227,6 +233,7 @@ export function NotesSection({
   const hasAiNotes = !!(aiContent && aiContent.length > 0);
 
   if (contentTree.length === 0) {
+    if (treeLoading) return <BlockSkeleton type="notes" />;
     return (
       <div className="flex-1 flex items-center justify-center p-4 text-center">
         <div>
@@ -348,9 +355,7 @@ export function NotesSection({
           {viewMode === "ai" ? (
             <>
               {aiNoteLoading ? (
-                <div className="flex items-center justify-center py-12">
-                  <p className="text-sm text-muted-foreground animate-pulse">Loading AI notes...</p>
-                </div>
+                <BlockSkeleton type="notes" />
               ) : aiNoteError ? (
                 <div
                   role="alert"
