@@ -324,6 +324,7 @@ export function QuizView({
               <Button
                 type="button"
                 size="sm"
+                className="max-sm:min-h-[44px] max-sm:min-w-[44px]"
                 disabled={submitting || answerInput.trim().length === 0}
                 onClick={() => void handleOptionClick(answerInput.trim())}
               >
@@ -352,6 +353,7 @@ export function QuizView({
               <Button
                 type="button"
                 size="sm"
+                className="max-sm:min-h-[44px] max-sm:min-w-[44px]"
                 disabled={submitting || selectedOptions.length === 0}
                 onClick={() => void handleOptionClick(optionKeys.filter((key) => selectedOptions.includes(key)).join(","))}
               >

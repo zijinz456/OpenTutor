@@ -78,7 +78,7 @@ export function QuizOptions({
               prevEl?.focus();
             }
           }}
-          className={`w-full text-left rounded-xl border px-3.5 py-3 text-sm min-h-[44px] transition-colors ${optionStyle(key)} disabled:cursor-default`}
+          className={`w-full text-left rounded-xl border px-3.5 py-3 text-sm min-h-[44px] max-sm:min-w-[44px] transition-colors ${optionStyle(key)} disabled:cursor-default`}
         >
           <span className="font-medium mr-2">{key.toUpperCase()}.</span>
           {options[key]}
