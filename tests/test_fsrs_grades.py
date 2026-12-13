@@ -7,19 +7,18 @@ cross-grade orderings (difficulty, stability, interval) or the
 overdue / interval-floor / difficulty-clamp edges.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from services.spaced_repetition.fsrs import (
     FSRSCard,
-    review_card,
     _initial_difficulty,
     _initial_stability,
     _next_stability,
+    review_card,
 )
 
-_NOW = datetime(2026, 6, 10, 12, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 6, 10, 12, 0, tzinfo=UTC)
 
 
 def _review_state_card(stability=10.0, difficulty=5.0, days_since_review=10):
@@ -73,7 +72,7 @@ def test_hard_penalty_yields_less_stability_growth_than_good():
 def test_interval_ordering_across_grades_on_mature_card():
     intervals = {}
     for grade in (1, 2, 3, 4):
-        card, log = review_card(_review_state_card(), rating=grade, now=_NOW)
+        _, log = review_card(_review_state_card(), rating=grade, now=_NOW)
         intervals[grade] = log.scheduled_days
     assert intervals[1] == 1  # Again always comes back tomorrow
     assert intervals[2] <= intervals[3] <= intervals[4]
@@ -173,6 +172,114 @@ def test_review_card_rejects_grade_outside_1_to_4(make_card, grade):
         review_card(card, rating=grade, now=_NOW)
     # A rejected review must leave the card untouched.
     assert before == (
-        card.difficulty, card.stability, card.reps, card.lapses,
-        card.state, card.last_review, card.due,
+        card.difficulty,
+        card.stability,
+        card.reps,
+        card.lapses,
+        card.state,
+        card.last_review,
+        card.due,
     )
+
+
+# -- Scheduling and review history --
+
+
+@pytest.mark.parametrize(
+    "grade, state, days",
+    [(1, "learning", 1), (2, "learning", 1), (3, "review", 2), (4, "review", 6)],
+    ids=["again", "hard", "good", "easy"],
+)
+def test_first_review_schedule_and_history(grade, state, days):
+    """First reviews log the original state and never count as lapses."""
+    card, log = review_card(FSRSCard(), rating=grade, now=_NOW)
+
+    assert (log.state, log.rating, log.elapsed_days) == ("new", grade, 0)
+    assert (card.state, card.reps, card.lapses) == (state, 1, 0)
+    assert log.scheduled_days == days
+    assert card.due == _NOW + timedelta(days=days)
+
+
+@pytest.mark.parametrize(
+    "grade, difficulty, days",
+    [(1, 5.906, 1), (2, 5.433, 16), (3, 4.960, 29), (4, 4.487, 60)],
+    ids=["again", "hard", "good", "easy"],
+)
+def test_review_at_ninety_percent_recall(grade, difficulty, days):
+    """At ten days of elapsed time and stability, default recall is 90%."""
+    card, log = review_card(_review_state_card(), rating=grade, now=_NOW)
+
+    assert card.difficulty == pytest.approx(difficulty)
+    assert log.state == "review"
+    assert log.elapsed_days == 10
+    assert log.scheduled_days == days
+    assert card.due == _NOW + timedelta(days=days)
+
+
+def test_mixed_grades_through_lapse_and_recovery():
+    """Carry difficulty and lapse history across reviews on each due date."""
+    card = FSRSCard()
+    for grade, difficulty, days, state in [
+        (2, 3.370019, 1, "learning"),
+        (3, 3.346318, 4, "review"),
+        (1, 4.581732, 1, "relearning"),
+        (4, 4.033346, 9, "review"),
+    ]:
+        previous_state = card.state
+        now = card.due or _NOW
+        card, log = review_card(card, rating=grade, now=now)
+
+        assert log.state == previous_state
+        assert card.state == state
+        assert card.difficulty == pytest.approx(difficulty, abs=1e-6)
+        assert card.due == now + timedelta(days=days)
+
+    assert (card.reps, card.lapses) == (4, 1)
+
+
+@pytest.mark.parametrize("seconds_early, same_day", [(1, True), (0, False)])
+def test_same_day_cutoff_uses_unrounded_elapsed_time(seconds_early, same_day):
+    """Both logs round to one day, but stability grows only after 24 hours."""
+    card = _review_state_card(days_since_review=1)
+    now = _NOW - timedelta(seconds=seconds_early)
+    card, log = review_card(card, rating=3, now=now)
+
+    assert log.elapsed_days == 1
+    if same_day:
+        assert card.stability == 10
+    else:
+        assert card.stability > 10
+
+
+def test_overdue_review_uses_last_review_and_reschedules_from_now():
+    """An overdue card accrues the full delay and gets a fresh due date."""
+    card = _review_state_card(days_since_review=40)
+    card.due = _NOW - timedelta(days=30)
+    card, log = review_card(card, rating=3, now=_NOW)
+
+    assert log.elapsed_days == 40
+    _, on_time = review_card(_review_state_card(), rating=3, now=_NOW)
+    assert log.scheduled_days > on_time.scheduled_days
+    assert card.last_review == log.review_time == _NOW
+    assert card.due == _NOW + timedelta(days=log.scheduled_days)
+
+
+def test_long_interval_reaches_last_representable_due_date():
+    """With no interval cap, a same-day review can schedule up to datetime.max."""
+    latest = datetime.max.replace(tzinfo=UTC)
+    now = latest - timedelta(days=36_500)
+    card = FSRSCard(state="review", reps=20, stability=36_500, last_review=now)
+    card, log = review_card(card, rating=3, now=now)
+
+    assert log.scheduled_days == 36_500
+    assert card.due == latest
+
+
+def test_same_day_review_floors_zero_rounded_interval():
+    """A successful review with sub-half-day stability still schedules tomorrow."""
+    card = _review_state_card(stability=0.4, days_since_review=0)
+    card, log = review_card(card, rating=3, now=_NOW)
+
+    assert round(card.stability) == 0
+    assert log.scheduled_days == 1
+    assert card.due == _NOW + timedelta(days=1)
