@@ -7,6 +7,7 @@ cross-grade orderings (difficulty, stability, interval) or the
 overdue / interval-floor / difficulty-clamp edges.
 """
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -21,7 +22,9 @@ from services.spaced_repetition.fsrs import (
 _NOW = datetime(2026, 6, 10, 12, 0, tzinfo=UTC)
 
 
-def _review_state_card(stability=10.0, difficulty=5.0, days_since_review=10):
+def _review_state_card(
+    stability: float = 10.0, difficulty: float = 5.0, days_since_review: int = 10
+) -> FSRSCard:
     return FSRSCard(
         difficulty=difficulty,
         stability=stability,
@@ -35,7 +38,7 @@ def _review_state_card(stability=10.0, difficulty=5.0, days_since_review=10):
 # ── First review: all four grades ──
 
 
-def test_first_review_hard_enters_learning():
+def test_first_review_hard_enters_learning() -> None:
     card, log = review_card(FSRSCard(), rating=2, now=_NOW)
     assert card.state == "learning"
     assert card.reps == 1 and card.lapses == 0
@@ -43,7 +46,7 @@ def test_first_review_hard_enters_learning():
     assert card.due == _NOW + timedelta(days=1)
 
 
-def test_initial_difficulty_ordering_across_grades():
+def test_initial_difficulty_ordering_across_grades() -> None:
     # Harder recall (lower grade) must not start with lower difficulty.
     # With DEFAULT_W the Good/Easy values clamp at the 1.0 floor, so the
     # ordering is monotone non-increasing with a strict gap at the top.
@@ -52,7 +55,7 @@ def test_initial_difficulty_ordering_across_grades():
     assert all(1.0 <= x <= 10.0 for x in d)
 
 
-def test_initial_stability_ordering_across_grades():
+def test_initial_stability_ordering_across_grades() -> None:
     s = [_initial_stability(g) for g in (1, 2, 3, 4)]
     assert s[0] < s[1] < s[2] < s[3]
     assert all(x >= 0.1 for x in s)
@@ -61,7 +64,7 @@ def test_initial_stability_ordering_across_grades():
 # ── Subsequent reviews: grade effects ──
 
 
-def test_hard_penalty_yields_less_stability_growth_than_good():
+def test_hard_penalty_yields_less_stability_growth_than_good() -> None:
     s_hard = _next_stability(d=5.0, s=10.0, r=0.9, rating=2)
     s_good = _next_stability(d=5.0, s=10.0, r=0.9, rating=3)
     s_easy = _next_stability(d=5.0, s=10.0, r=0.9, rating=4)
@@ -69,7 +72,7 @@ def test_hard_penalty_yields_less_stability_growth_than_good():
     assert s_hard > 10.0  # Hard is still a success: stability must not shrink
 
 
-def test_interval_ordering_across_grades_on_mature_card():
+def test_interval_ordering_across_grades_on_mature_card() -> None:
     intervals = {}
     for grade in (1, 2, 3, 4):
         _, log = review_card(_review_state_card(), rating=grade, now=_NOW)
@@ -79,14 +82,14 @@ def test_interval_ordering_across_grades_on_mature_card():
     assert intervals[4] > 1
 
 
-def test_again_on_review_card_lapses_to_relearning():
+def test_again_on_review_card_lapses_to_relearning() -> None:
     card, _ = review_card(_review_state_card(), rating=1, now=_NOW)
     assert card.state == "relearning"
     assert card.lapses == 1
     assert card.due == _NOW + timedelta(days=1)
 
 
-def test_hard_on_review_card_stays_in_review():
+def test_hard_on_review_card_stays_in_review() -> None:
     card, _ = review_card(_review_state_card(), rating=2, now=_NOW)
     assert card.state == "review"
     assert card.lapses == 0
@@ -95,7 +98,7 @@ def test_hard_on_review_card_stays_in_review():
 # ── Edge cases ──
 
 
-def test_overdue_review_still_schedules_forward():
+def test_overdue_review_still_schedules_forward() -> None:
     # 100 days late on a 10-day-stability card: retrievability is tiny, but
     # a Good recall must still grow stability and schedule into the future
     card = _review_state_card(stability=10.0, days_since_review=100)
@@ -106,14 +109,14 @@ def test_overdue_review_still_schedules_forward():
     assert log.scheduled_days >= 1
 
 
-def test_minimum_interval_floor_is_one_day():
+def test_minimum_interval_floor_is_one_day() -> None:
     # Tiny stability must never produce a zero/negative interval
     card = _review_state_card(stability=0.2, days_since_review=2)
     _, log = review_card(card, rating=2, now=_NOW)
     assert log.scheduled_days >= 1
 
 
-def test_difficulty_stays_clamped_under_repeated_failure():
+def test_difficulty_stays_clamped_under_repeated_failure() -> None:
     card = _review_state_card(difficulty=9.5, stability=5.0)
     for i in range(20):
         card, _ = review_card(card, rating=1, now=_NOW + timedelta(days=i + 1))
@@ -121,7 +124,7 @@ def test_difficulty_stays_clamped_under_repeated_failure():
     assert card.lapses == 20
 
 
-def test_difficulty_stays_clamped_under_repeated_easy():
+def test_difficulty_stays_clamped_under_repeated_easy() -> None:
     card = _review_state_card(difficulty=1.5, stability=5.0)
     now = _NOW
     for i in range(20):
@@ -130,7 +133,7 @@ def test_difficulty_stays_clamped_under_repeated_easy():
         assert 1.0 <= card.difficulty <= 10.0
 
 
-def test_same_day_second_review_inflates_less_than_spaced_review():
+def test_same_day_second_review_inflates_less_than_spaced_review() -> None:
     # Two Good reviews 2 hours apart must grow stability less than the same
     # second review after 10 days (FSRS-5 same-day formula)
     same_day, _ = review_card(_review_state_card(stability=10.0), rating=3, now=_NOW)
@@ -142,10 +145,13 @@ def test_same_day_second_review_inflates_less_than_spaced_review():
     assert same_day.stability < spaced.stability
 
 
-def test_naive_datetime_last_review_handled():
+def test_naive_datetime_last_review_handled() -> None:
     # DB rows can round-trip naive datetimes; review_card must not crash
     card = FSRSCard(
-        difficulty=5.0, stability=8.0, reps=2, state="review",
+        difficulty=5.0,
+        stability=8.0,
+        reps=2,
+        state="review",
         last_review=datetime(2026, 6, 1, 12, 0),  # naive
     )
     updated, log = review_card(card, rating=3, now=_NOW)
@@ -160,13 +166,20 @@ def test_naive_datetime_last_review_handled():
     "make_card", [FSRSCard, _review_state_card], ids=["new", "review"]
 )
 @pytest.mark.parametrize("grade", [0, 5, -1, 22, 99])
-def test_review_card_rejects_grade_outside_1_to_4(make_card, grade):
+def test_review_card_rejects_grade_outside_1_to_4(
+    make_card: Callable[[], FSRSCard], grade: int
+) -> None:
     # Before the guard, grade 0 read w[-1] as the initial stability, grades
     # 5-21 were scored like Good/Easy and 22+ raised IndexError.
     card = make_card()
     before = (
-        card.difficulty, card.stability, card.reps, card.lapses,
-        card.state, card.last_review, card.due,
+        card.difficulty,
+        card.stability,
+        card.reps,
+        card.lapses,
+        card.state,
+        card.last_review,
+        card.due,
     )
     with pytest.raises(ValueError, match="rating"):
         review_card(card, rating=grade, now=_NOW)
@@ -190,7 +203,7 @@ def test_review_card_rejects_grade_outside_1_to_4(make_card, grade):
     [(1, "learning", 1), (2, "learning", 1), (3, "review", 2), (4, "review", 6)],
     ids=["again", "hard", "good", "easy"],
 )
-def test_first_review_schedule_and_history(grade, state, days):
+def test_first_review_schedule_and_history(grade: int, state: str, days: int) -> None:
     """First reviews log the original state and never count as lapses."""
     card, log = review_card(FSRSCard(), rating=grade, now=_NOW)
 
@@ -205,7 +218,9 @@ def test_first_review_schedule_and_history(grade, state, days):
     [(1, 5.906, 1), (2, 5.433, 16), (3, 4.960, 29), (4, 4.487, 60)],
     ids=["again", "hard", "good", "easy"],
 )
-def test_review_at_ninety_percent_recall(grade, difficulty, days):
+def test_review_at_ninety_percent_recall(
+    grade: int, difficulty: float, days: int
+) -> None:
     """At ten days of elapsed time and stability, default recall is 90%."""
     card, log = review_card(_review_state_card(), rating=grade, now=_NOW)
 
@@ -216,7 +231,7 @@ def test_review_at_ninety_percent_recall(grade, difficulty, days):
     assert card.due == _NOW + timedelta(days=days)
 
 
-def test_mixed_grades_through_lapse_and_recovery():
+def test_mixed_grades_through_lapse_and_recovery() -> None:
     """Carry difficulty and lapse history across reviews on each due date."""
     card = FSRSCard()
     for grade, difficulty, days, state in [
@@ -238,7 +253,9 @@ def test_mixed_grades_through_lapse_and_recovery():
 
 
 @pytest.mark.parametrize("seconds_early, same_day", [(1, True), (0, False)])
-def test_same_day_cutoff_uses_unrounded_elapsed_time(seconds_early, same_day):
+def test_same_day_cutoff_uses_unrounded_elapsed_time(
+    seconds_early: int, same_day: bool
+) -> None:
     """Both logs round to one day, but stability grows only after 24 hours."""
     card = _review_state_card(days_since_review=1)
     now = _NOW - timedelta(seconds=seconds_early)
@@ -251,7 +268,7 @@ def test_same_day_cutoff_uses_unrounded_elapsed_time(seconds_early, same_day):
         assert card.stability > 10
 
 
-def test_overdue_review_uses_last_review_and_reschedules_from_now():
+def test_overdue_review_uses_last_review_and_reschedules_from_now() -> None:
     """An overdue card accrues the full delay and gets a fresh due date."""
     card = _review_state_card(days_since_review=40)
     card.due = _NOW - timedelta(days=30)
@@ -264,7 +281,7 @@ def test_overdue_review_uses_last_review_and_reschedules_from_now():
     assert card.due == _NOW + timedelta(days=log.scheduled_days)
 
 
-def test_long_interval_reaches_last_representable_due_date():
+def test_long_interval_reaches_last_representable_due_date() -> None:
     """With no interval cap, a same-day review can schedule up to datetime.max."""
     latest = datetime.max.replace(tzinfo=UTC)
     now = latest - timedelta(days=36_500)
@@ -275,7 +292,7 @@ def test_long_interval_reaches_last_representable_due_date():
     assert card.due == latest
 
 
-def test_same_day_review_floors_zero_rounded_interval():
+def test_same_day_review_floors_zero_rounded_interval() -> None:
     """A successful review with sub-half-day stability still schedules tomorrow."""
     card = _review_state_card(stability=0.4, days_since_review=0)
     card, log = review_card(card, rating=3, now=_NOW)
