@@ -330,12 +330,10 @@ async def compute_cognitive_load(
     except (_SQLAlchemyError, OSError, RuntimeError, ValueError, AttributeError):
         logger.warning("Failed to resolve intervention outcomes", exc_info=True)
 
-    # ── Phase 1 weight auto-tuning: update sliding window ──
-    try:
-        from services.cognitive_load_tuning import update_and_get_multipliers
-        weight_multipliers = update_and_get_multipliers(str(user_id), signals)
-    except Exception:  # noqa: BLE001
-        weight_multipliers = {}
+    # Weight tuning is in-process arithmetic. Failures are bugs and must
+    # surface; there is no expected error to degrade into empty multipliers.
+    from services.cognitive_load_tuning import update_and_get_multipliers
+    weight_multipliers = update_and_get_multipliers(str(user_id), signals)
 
     return {
         "score": round(score, 3),

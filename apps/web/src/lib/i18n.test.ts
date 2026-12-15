@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import en from "@/locales/en.json";
+import zh from "@/locales/zh.json";
 import { t, tf, setLocale, getLocale, initLocale } from "./i18n";
 
 describe("i18n", () => {
@@ -21,6 +23,13 @@ describe("i18n", () => {
       const result = t("nav.dashboard");
       // Should be Chinese, not "Home"
       expect(result).not.toBe("nav.dashboard");
+    });
+
+    it("has a zh-CN translation for every English key", () => {
+      const missing = Object.keys(en).filter((key) => !(key in zh));
+      expect(missing).toEqual([]);
+      const extra = Object.keys(zh).filter((key) => !(key in en));
+      expect(extra).toEqual([]);
     });
   });
 

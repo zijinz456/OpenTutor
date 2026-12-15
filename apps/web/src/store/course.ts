@@ -31,7 +31,7 @@ interface CourseState {
   fetchCourses: () => Promise<void>;
   setActiveCourse: (course: Course | null) => void;
   addCourse: (name: string, description?: string, metadata?: CourseMetadata) => Promise<Course>;
-  fetchContentTree: (courseId: string) => Promise<void>;
+  fetchContentTree: (courseId: string) => Promise<string | null>;
   fetchIngestionJobs: (courseId: string) => Promise<void>;
 }
 
@@ -80,9 +80,11 @@ export const useCourseStore = create<CourseState>((set, get) => ({
     try {
       const tree = await getContentTree(courseId);
       set({ contentTree: tree, error: null });
+      return null;
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to load course content";
       set({ error: message });
+      return message;
     }
   },
 

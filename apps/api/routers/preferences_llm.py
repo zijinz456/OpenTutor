@@ -3,6 +3,7 @@
 import json
 import logging
 
+import httpx
 from fastapi import APIRouter, Depends
 from libs.exceptions import ExternalServiceError, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,8 +69,10 @@ async def list_ollama_models(
     try:
         return await get_ollama_models(base_url)
     except (ConnectionError, OSError, TimeoutError, ValueError) as exc:
+        logger.warning("Ollama is unreachable: %s", exc)
         raise ExternalServiceError(service="Ollama", message=f"Cannot reach Ollama: {exc}") from exc
-    except Exception as exc:
+    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+        logger.warning("Ollama request failed: %s", exc)
         raise ExternalServiceError(service="Ollama", message=f"Ollama request failed: {exc}") from exc
 
 

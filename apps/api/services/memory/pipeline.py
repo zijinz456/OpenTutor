@@ -11,6 +11,7 @@ import logging
 import re
 import uuid
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.memory import ConversationMemory
@@ -218,7 +219,7 @@ async def generate_teaching_state(
             "total_concepts": total_count,
             "review_urgency": review_urgency,
         }
-    except Exception:
+    except SQLAlchemyError:
         logger.warning("Teaching state generation failed", exc_info=True)
         return None
 

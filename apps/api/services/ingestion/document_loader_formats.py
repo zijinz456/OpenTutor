@@ -13,6 +13,7 @@ Extracted from document_loader.py.
 
 import csv
 import logging
+import zipfile
 from pathlib import Path
 
 from services.ingestion.document_loader_extractors import CRAWLER_UNAVAILABLE_ERRORS
@@ -338,10 +339,8 @@ def _extract_xlsx_fallback(file_path: str) -> tuple[str, str]:
                 Path(tmp_path).unlink(missing_ok=True)
     except ImportError:
         logger.debug("openpyxl not installed for XLSX extraction of %s", file_path)
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
         logger.warning("XLSX extraction failed for %s: %s", Path(file_path).name, e)
-    except Exception as e:
-        logger.warning("XLSX extraction unexpected error for %s: %s", Path(file_path).name, e)
 
     return Path(file_path).stem, ""
 

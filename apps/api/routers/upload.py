@@ -110,8 +110,12 @@ async def upload_file(
             file_bytes=file_bytes,
         )
         await db.commit()
-    except Exception:
-        # Clean up saved file if ingestion fails, then re-raise the original error.
+    except Exception:  # noqa: BLE001 — cleanup must run for every failure, then re-raise
+        # Any ingestion failure must delete this attempt's file, then the
+        # original error is re-raised so it is not swallowed.
+        logger.exception(
+            "Ingestion failed for %s; removing %s", file.filename, save_path,
+        )
         try:
             os.remove(save_path)
         except OSError:

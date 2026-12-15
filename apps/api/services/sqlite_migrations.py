@@ -118,6 +118,8 @@ def _backup(connection):
         ):
             reader.backup(target)
     except BaseException:
+        # Drop a partial backup on every failure, including cancellation and
+        # KeyboardInterrupt, then re-raise the original error.
         destination.unlink(missing_ok=True)
         raise
     return str(destination)
@@ -266,6 +268,7 @@ async def upgrade_sqlite(engine):
             await connection.commit()
             return backup
         except BaseException:
+            # Roll back even when the task is cancelled, then re-raise.
             await connection.rollback()
             raise
         finally:

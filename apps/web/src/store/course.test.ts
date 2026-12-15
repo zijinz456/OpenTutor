@@ -126,16 +126,18 @@ describe("useCourseStore", () => {
       const tree = [{ id: "ch1", title: "Chapter 1", children: [] }];
       mockGetContentTree.mockResolvedValueOnce(tree as never);
 
-      await useCourseStore.getState().fetchContentTree("c1");
+      const message = await useCourseStore.getState().fetchContentTree("c1");
 
+      expect(message).toBeNull();
       expect(useCourseStore.getState().contentTree).toEqual(tree);
     });
 
     it("sets error on failure", async () => {
       mockGetContentTree.mockRejectedValueOnce(new Error("Failed") as never);
 
-      await useCourseStore.getState().fetchContentTree("c1");
+      const message = await useCourseStore.getState().fetchContentTree("c1");
 
+      expect(message).toBe("Failed");
       expect(useCourseStore.getState().error).toBe("Failed");
     });
   });

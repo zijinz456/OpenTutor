@@ -367,3 +367,23 @@ def test_reorder_empty_cards():
     """Empty card list should be returned as-is."""
     result = adjust_review_order_for_load(0.9, [])
     assert result == []
+
+
+@pytest.mark.asyncio
+async def test_weight_tuning_bugs_are_not_swallowed():
+    """Tuning failures are bugs and must not disappear into empty multipliers."""
+    db = _mock_db_no_data()
+
+    def boom(user_id, signals):
+        raise RuntimeError("tuning bug")
+
+    with patch("services.cognitive_load.settings", _stub_config()), \
+         patch("services.cognitive_load_nlp.analyze_student_affect", new_callable=AsyncMock, return_value={}), \
+         patch("services.cognitive_load_calibrator.get_or_create_baseline", return_value=_mock_baseline()), \
+         patch("services.cognitive_load_calibrator.compute_relative_load", return_value={"calibrated": False, "adjustments": {}}), \
+         patch("services.cognitive_load_tuning.update_and_get_multipliers", boom):
+        with pytest.raises(RuntimeError, match="tuning bug"):
+            await compute_cognitive_load(
+                db, uuid.uuid4(), uuid.uuid4(),
+                fatigue_score=0.0, session_messages=0, user_message="",
+            )
