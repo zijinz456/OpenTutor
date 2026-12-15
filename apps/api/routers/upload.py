@@ -113,9 +113,7 @@ async def upload_file(
     except Exception:  # noqa: BLE001 — cleanup must run for every failure, then re-raise
         # Any ingestion failure must delete this attempt's file, then the
         # original error is re-raised so it is not swallowed.
-        logger.exception(
-            "Ingestion failed for %s; removing %s", file.filename, save_path,
-        )
+        logger.exception("Ingestion failed; removing the saved upload")
         try:
             os.remove(save_path)
         except OSError:

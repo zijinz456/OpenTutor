@@ -69,10 +69,10 @@ async def list_ollama_models(
     try:
         return await get_ollama_models(base_url)
     except (ConnectionError, OSError, TimeoutError, ValueError) as exc:
-        logger.warning("Ollama is unreachable: %s", exc)
+        logger.warning("Ollama is unreachable", exc_info=True)
         raise ExternalServiceError(service="Ollama", message=f"Cannot reach Ollama: {exc}") from exc
     except (httpx.HTTPError, json.JSONDecodeError) as exc:
-        logger.warning("Ollama request failed: %s", exc)
+        logger.warning("Ollama request failed", exc_info=True)
         raise ExternalServiceError(service="Ollama", message=f"Ollama request failed: {exc}") from exc
 
 

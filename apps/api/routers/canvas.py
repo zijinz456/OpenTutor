@@ -88,7 +88,7 @@ async def canvas_login(
             )
             await browser.close()
     except (OSError, RuntimeError, ConnectionError, TimeoutError, PlaywrightError, PlaywrightTimeoutError) as exc:
-        logger.warning("Canvas login failed: %s", exc)
+        logger.warning("Canvas login failed", exc_info=True)
         raise ExternalServiceError(
             service="Canvas",
             message=f"Browser automation failed: {exc}",
@@ -170,7 +170,7 @@ async def canvas_browser_login(
                 try:
                     await page.goto(canvas_url, wait_until="domcontentloaded", timeout=30000)
                 except (PlaywrightError, PlaywrightTimeoutError) as nav_exc:
-                    logger.warning("Canvas navigation failed: %s", nav_exc)
+                    logger.warning("Canvas navigation failed", exc_info=True)
                     raise ExternalServiceError(
                         service="Canvas",
                         message=f"Failed to navigate to Canvas URL: {nav_exc}",
@@ -268,7 +268,7 @@ async def canvas_browser_login(
     except PermissionDeniedError:
         raise
     except (OSError, RuntimeError, ConnectionError, TimeoutError, PlaywrightError, PlaywrightTimeoutError) as exc:
-        logger.warning("Canvas browser login failed: %s", exc)
+        logger.warning("Canvas browser login failed", exc_info=True)
         raise ExternalServiceError(
             service="Canvas",
             message=f"Browser automation failed: {exc}",

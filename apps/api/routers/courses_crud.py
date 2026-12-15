@@ -249,9 +249,7 @@ async def update_layout(
     except (json.JSONDecodeError, UnicodeDecodeError):
         # Invalid JSON is an empty layout. Anything else (disconnects, bugs)
         # must surface instead of being saved as a blank workspace.
-        logger.warning(
-            "Invalid workspace layout JSON for course %s", course_id, exc_info=True,
-        )
+        logger.warning("Invalid workspace layout JSON", exc_info=True)
         body = {}
     if not isinstance(body, dict):
         body = {}
