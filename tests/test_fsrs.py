@@ -298,22 +298,26 @@ def test_next_difficulty_linear_damping():
     assert 1.0 <= d_high <= 10.0
 
 
-def test_same_day_stability_default_params():
-    """With default w17-19 = 0, same-day stability should return original s."""
+def test_same_day_formula_is_identity_when_weights_are_zero():
+    """The FSRS-5 formula itself is a no-op when w17-w19 are 0."""
     s = _same_day_stability(5.0, 3)
-    assert s == 5.0  # Default params (all 0) = no change
+    assert s == 5.0
 
 
-def test_same_day_review_in_review_card():
-    """Same-day review (elapsed < 1 day) should use _same_day_stability."""
+def test_same_day_review_falls_back_to_standard_formula_when_weights_are_zero():
+    """Unset same-day weights must not freeze stability at the previous value."""
+    from services.spaced_repetition.fsrs import _next_stability, _retrievability
+
     now = datetime(2024, 6, 15, 10, 0, tzinfo=timezone.utc)
     card = FSRSCard(
         difficulty=5.0,
         stability=5.0,
         reps=3,
         state="review",
-        last_review=now - timedelta(hours=2),  # Same day!
+        last_review=now - timedelta(hours=12),
     )
     updated, _ = review_card(card, rating=3, now=now)
-    # With default w17-19=0, stability should be unchanged
-    assert updated.stability == pytest.approx(5.0, abs=0.01)
+    elapsed = 12 / 24
+    expected = _next_stability(5.0, 5.0, _retrievability(elapsed, 5.0), 3)
+    assert updated.stability == pytest.approx(expected)
+    assert updated.stability != pytest.approx(5.0, abs=0.01)

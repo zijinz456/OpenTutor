@@ -166,8 +166,12 @@ async def update_concept_mastery(
     # LOOM consolidation: check if prerequisite groups are fully mastered
     await _consolidate_mastered_concepts(db, user_id, course_id, node.id)
 
-    # Sync concept mastery → LearningProgress so forgetting_risk signals stay current
-    await _sync_to_learning_progress(db, user_id, course_id, mastery)
+    # Sync concept mastery → the content node this concept is attached to.
+    # LearningProgress is one row per node; syncing the whole course used
+    # scalar_one_or_none and raised as soon as a second node existed.
+    await _sync_to_learning_progress(
+        db, user_id, course_id, mastery, content_node_id=node.content_node_id,
+    )
 
     await db.flush()
     return mastery
@@ -323,24 +327,18 @@ async def _sync_to_learning_progress(
     user_id: uuid.UUID,
     course_id: uuid.UUID,
     concept_mastery: ConceptMastery,
+    content_node_id: uuid.UUID | None = None,
 ) -> None:
-    """Sync concept mastery changes to LearningProgress.
+    """Upsert the LearningProgress row for this concept's content node.
 
-    This ensures that forgetting_risk signals (which read LearningProgress)
-    reflect LOOM concept-level mastery updates from quiz and flashcard reviews.
+    Forgetting-risk signals read LearningProgress. The table is per content
+    node, so the sync target is that node (or the course-level row when the
+    concept is not linked to one), not an unbounded course query.
     """
     try:
-        from models.progress import LearningProgress
+        from services.progress.tracker import get_or_create_progress
 
-        result = await db.execute(
-            select(LearningProgress).where(
-                LearningProgress.user_id == user_id,
-                LearningProgress.course_id == course_id,
-            )
-        )
-        progress = result.scalar_one_or_none()
-        if not progress:
-            return
+        progress = await get_or_create_progress(db, user_id, course_id, content_node_id)
 
         # Sync FSRS scheduling data from concept mastery.
         # Use min strategy for next_review_at (earliest review wins) and
@@ -354,7 +352,7 @@ async def _sync_to_learning_progress(
         # Blend mastery scores: nudge LearningProgress toward concept mastery
         if concept_mastery.mastery_score is not None:
             current = progress.mastery_score or 0.0
-            # Small nudge (±0.05) to avoid overriding flashcard-specific mastery
+            # Small nudge to avoid overriding node-specific mastery
             delta = (concept_mastery.mastery_score - current) * 0.15
             progress.mastery_score = max(0.0, min(1.0, current + delta))
     except (SQLAlchemyError, OSError) as e:

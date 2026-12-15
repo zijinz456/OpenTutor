@@ -12,10 +12,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from services.spaced_repetition.fsrs import (
+    DEFAULT_W,
     FSRSCard,
     _initial_difficulty,
     _initial_stability,
     _next_stability,
+    _retrievability,
+    _same_day_stability,
     review_card,
 )
 
@@ -254,18 +257,29 @@ def test_mixed_grades_through_lapse_and_recovery() -> None:
 
 @pytest.mark.parametrize("seconds_early, same_day", [(1, True), (0, False)])
 def test_same_day_cutoff_uses_unrounded_elapsed_time(
-    seconds_early: int, same_day: bool
+    seconds_early: int, same_day: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Both logs round to one day, but stability grows only after 24 hours."""
+    """Both logs round to one day. The formula switches on the unrounded elapsed time."""
+    weights = list(DEFAULT_W)
+    weights[17] = 0.5
+    weights[18] = 0.0
+    weights[19] = 0.3
+    monkeypatch.setattr("services.spaced_repetition.fsrs.DEFAULT_W", weights)
+
     card = _review_state_card(days_since_review=1)
     now = _NOW - timedelta(seconds=seconds_early)
     card, log = review_card(card, rating=3, now=now)
 
     assert log.elapsed_days == 1
+    elapsed = 1 - seconds_early / 86400
     if same_day:
-        assert card.stability == 10
+        expected = _same_day_stability(10.0, 3, weights)
     else:
-        assert card.stability > 10
+        expected = _next_stability(5.0, 10.0, _retrievability(elapsed, 10.0, weights), 3, weights)
+    assert card.stability == pytest.approx(expected)
+    assert _same_day_stability(10.0, 3, weights) != pytest.approx(
+        _next_stability(5.0, 10.0, _retrievability(1.0, 10.0, weights), 3, weights)
+    )
 
 
 def test_overdue_review_uses_last_review_and_reschedules_from_now() -> None:

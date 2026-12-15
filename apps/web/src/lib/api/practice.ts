@@ -254,6 +254,7 @@ export interface Flashcard {
   fsrs: FlashcardFsrsState;
   course_id?: string;
   batch_id?: string;
+  card_index?: number;
 }
 
 export async function generateFlashcards(
@@ -291,10 +292,17 @@ export async function listGeneratedFlashcardBatches(courseId: string): Promise<G
 export async function reviewFlashcard(
   card: Flashcard,
   rating: number,
+  batchId?: string | null,
+  cardIndex?: number | null,
 ): Promise<FlashcardReviewResult> {
   return request("/flashcards/review", {
     method: "POST",
-    body: JSON.stringify({ card, rating }),
+    body: JSON.stringify({
+      card,
+      rating,
+      batch_id: batchId ?? card.batch_id ?? null,
+      card_index: cardIndex ?? card.card_index ?? null,
+    }),
   });
 }
 

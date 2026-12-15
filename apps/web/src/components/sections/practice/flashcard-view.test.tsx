@@ -4,8 +4,8 @@ import { FlashcardView } from "./flashcard-view";
 
 function freshCards() {
   return [
-    { id: "c1", front: "What is 2+2?", back: "4", interval: 1, ease_factor: 2.5, repetitions: 0 },
-    { id: "c2", front: "Capital of France?", back: "Paris", interval: 1, ease_factor: 2.5, repetitions: 0 },
+    { id: "c1", front: "What is 2+2?", back: "4", interval: 1, ease_factor: 2.5, repetitions: 0, batch_id: "batch-1", card_index: 0 },
+    { id: "c2", front: "Capital of France?", back: "Paris", interval: 1, ease_factor: 2.5, repetitions: 0, batch_id: "batch-1", card_index: 1 },
   ];
 }
 
@@ -127,7 +127,10 @@ describe("FlashcardView", () => {
 
     await waitFor(() => {
       expect(reviewFlashcard).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "c1", front: "What is 2+2?" }), 3
+        expect.objectContaining({ id: "c1", front: "What is 2+2?", batch_id: "batch-1", card_index: 0 }),
+        3,
+        "batch-1",
+        0,
       );
     });
 

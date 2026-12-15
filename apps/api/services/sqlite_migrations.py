@@ -221,6 +221,34 @@ def _rebuild(connection, table):
         index.create(connection, checkfirst=True)
 
 
+def _dedupe_learning_progress(connection):
+    """Drop duplicate progress rows before the per-node unique constraint.
+
+    SQLite rebuilds the table by copying every row. Two rows with the same
+    (user, course, content node) would abort that copy and roll the upgrade
+    back. NULL content_node_id values compare equal in GROUP BY, so course-level
+    duplicates collapse too.
+    """
+    inspector = sa.inspect(connection)
+    if "learning_progress" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("learning_progress")}
+    if not {"user_id", "course_id", "content_node_id"} <= columns:
+        return
+    connection.exec_driver_sql(
+        """
+        DELETE FROM learning_progress
+        WHERE rowid NOT IN (
+            SELECT keep_rowid FROM (
+                SELECT MIN(rowid) AS keep_rowid
+                FROM learning_progress
+                GROUP BY user_id, course_id, content_node_id
+            )
+        )
+        """
+    )
+
+
 def upgrade_schema(connection):
     """Upgrade inside a caller-owned write transaction with FK checks disabled."""
     missing, rebuild, indexes = schema_changes(connection)
@@ -233,6 +261,8 @@ def upgrade_schema(connection):
         return None
     tables = sa.inspect(connection).get_table_names()
     backup = _backup(connection) if tables else None
+    if "learning_progress" in rebuild:
+        _dedupe_learning_progress(connection)
     Base.metadata.create_all(connection)
     for name in rebuild:
         _rebuild(connection, Base.metadata.tables[name])

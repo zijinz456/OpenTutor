@@ -34,9 +34,19 @@ def _mastery(uid, nid, score=0.0, pc=0, cc=0, wc=0, stab=0.0, lp=None, nr=None):
 
 def _scalars(items):
     s = MagicMock(); s.all.return_value = items
+    s.first.return_value = items[0] if items else None
     r = MagicMock(); r.scalars.return_value = s
     r.scalar_one_or_none.return_value = items[0] if items else None
     return r
+
+
+def _learning_progress_result():
+    """Row returned by the concept-mastery → LearningProgress upsert."""
+    progress = MagicMock()
+    progress.fsrs_stability = 1.0
+    progress.next_review_at = None
+    progress.mastery_score = 0.2
+    return _scalars([progress])
 
 def _scalar(v):
     r = MagicMock(); r.scalar.return_value = v; return r
@@ -198,7 +208,7 @@ async def test_update_mastery_correct_answer():
     m = _mastery(uid, n.id, score=0.5, pc=3, cc=2, wc=1, stab=2.0)
     # Mock results: 1) find node, 2) find mastery,
     # 3) FIRe prereq edges, 4) consolidation parent edges, 5) sync LearningProgress
-    no_progress = MagicMock(); no_progress.scalar_one_or_none.return_value = None
+    no_progress = _learning_progress_result()
     db.execute = AsyncMock(side_effect=[_scalars([n]), _scalars([m]), _scalars([]), _scalars([]), no_progress])
     db.flush = AsyncMock()
     with _fsrs_patch() as fp:
@@ -217,7 +227,7 @@ async def test_update_mastery_incorrect_answer():
     m = _mastery(uid, n.id, score=0.8, pc=5, cc=4, wc=1, stab=3.0)
     # Mock results: 1) find node, 2) find mastery,
     # 3) FIRe prereq edges (now runs on incorrect too!), 4) consolidation parent edges, 5) sync LearningProgress
-    no_progress = MagicMock(); no_progress.scalar_one_or_none.return_value = None
+    no_progress = _learning_progress_result()
     db.execute = AsyncMock(side_effect=[_scalars([n]), _scalars([m]), _scalars([]), _scalars([]), no_progress])
     db.flush = AsyncMock()
     with _fsrs_patch() as fp:
@@ -237,7 +247,7 @@ async def test_update_mastery_creates_new_record():
     s = MagicMock(); s.all.return_value = []; no_m.scalars.return_value = s
     # Mock results: 1) find node, 2) no existing mastery,
     # 3) FIRe prereq edges, 4) consolidation parent edges, 5) sync LearningProgress
-    no_progress = MagicMock(); no_progress.scalar_one_or_none.return_value = None
+    no_progress = _learning_progress_result()
     db.execute = AsyncMock(side_effect=[_scalars([n]), no_m, _scalars([]), _scalars([]), no_progress])
     added = []; db.add = lambda o: added.append(o); db.flush = AsyncMock()
     with _fsrs_patch() as fp:
@@ -255,7 +265,7 @@ async def test_update_mastery_bkt_from_zero():
     m = _mastery(uid, n.id, score=0.0, pc=0, cc=0, wc=0, stab=0.0)
     # Mock results: 1) find node, 2) find mastery,
     # 3) FIRe prereq edges, 4) consolidation parent edges, 5) sync LearningProgress
-    no_progress = MagicMock(); no_progress.scalar_one_or_none.return_value = None
+    no_progress = _learning_progress_result()
     db.execute = AsyncMock(side_effect=[_scalars([n]), _scalars([m]), _scalars([]), _scalars([]), no_progress])
     db.flush = AsyncMock()
     with _fsrs_patch() as fp:
@@ -270,7 +280,7 @@ async def test_update_mastery_with_question_type():
     db = AsyncMock(); uid, cid = uuid.uuid4(), uuid.uuid4()
     n = _node("Concept", cid)
     m = _mastery(uid, n.id, score=0.3, pc=2, cc=1, wc=1, stab=1.0)
-    no_progress = MagicMock(); no_progress.scalar_one_or_none.return_value = None
+    no_progress = _learning_progress_result()
     db.execute = AsyncMock(side_effect=[_scalars([n]), _scalars([m]), _scalars([]), _scalars([]), no_progress])
     db.flush = AsyncMock()
     with _fsrs_patch() as fp:
