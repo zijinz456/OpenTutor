@@ -13,9 +13,15 @@ import httpx
 
 
 class PublicHTTPTransport(httpx.AsyncBaseTransport):
-    """Prevent DNS rebinding between URL preflight and the actual connection."""
+    """Prevent DNS rebinding between URL preflight and the actual connection.
 
-    def __init__(self) -> None:
+    ``allow_private`` is only for pinned local endpoints such as loopback
+    Ollama. It still rejects link-local, reserved, and mixed public/private
+    answers. The default keeps every non-global address blocked.
+    """
+
+    def __init__(self, *, allow_private: bool = False) -> None:
+        self._allow_private = allow_private
         self._transports: dict[
             tuple[str, str, int | None], httpx.AsyncHTTPTransport
         ] = {}
@@ -45,11 +51,28 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
                 ) from exc
             addresses = [ipaddress.ip_address(record[4][0]) for record in records]
         if not addresses or any(
-            not address.is_global or address.is_multicast or address.is_reserved
-            for address in addresses
+            not self._address_allowed(address) for address in addresses
+        ):
+            raise httpx.ConnectError("Non-public destination blocked", request=request)
+        if any(address.is_global for address in addresses) and any(
+            not address.is_global for address in addresses
         ):
             raise httpx.ConnectError("Non-public destination blocked", request=request)
         return list(dict.fromkeys(str(address) for address in addresses))
+
+    def _address_allowed(
+        self, address: ipaddress.IPv4Address | ipaddress.IPv6Address
+    ) -> bool:
+        if (
+            address.is_multicast
+            or address.is_reserved
+            or address.is_link_local
+            or address.is_unspecified
+        ):
+            return False
+        if address.is_global:
+            return True
+        return self._allow_private and (address.is_loopback or address.is_private)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.scheme not in {"http", "https"} or not request.url.host:

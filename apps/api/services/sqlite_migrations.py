@@ -164,12 +164,29 @@ def _rebuild(connection, table):
         )
 
     quote = connection.dialect.identifier_preparer.quote
+    if table.name == "user_preferences" and "updated_at" in columns:
+        # Keep the newest row for each identity before the generated-column
+        # unique key is applied. SQLite UNIQUE treats NULLs as distinct, so
+        # the old FOR UPDATE path could already have stored duplicates.
+        connection.exec_driver_sql(
+            "DELETE FROM user_preferences WHERE rowid IN ("
+            "SELECT rowid FROM ("
+            "SELECT rowid, ROW_NUMBER() OVER ("
+            "PARTITION BY user_id, dimension, scope, "
+            "COALESCE(course_id, ''), COALESCE(scene_type, '') "
+            "ORDER BY updated_at DESC, rowid DESC) AS rn "
+            "FROM user_preferences) WHERE rn > 1)"
+        )
     has_rows = (
         connection.exec_driver_sql(f"SELECT 1 FROM {quote(table.name)} LIMIT 1").first()
         is not None
     )
     names, values = [], []
     for column in table.c:
+        if column.computed is not None:
+            # SQLite fills GENERATED ALWAYS columns. Copying a value into
+            # them is rejected, and a scalar default would collapse course ids.
+            continue
         if column.name in columns:
             names.append(quote(column.name))
             values.append(quote(column.name))

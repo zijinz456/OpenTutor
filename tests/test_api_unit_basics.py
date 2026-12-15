@@ -187,8 +187,9 @@ def test_update_llm_runtime_config_persists_and_masks(monkeypatch, tmp_path):
     assert config["llm_required"] is True
     openai_status = next(item for item in config["providers"] if item["provider"] == "openai")
     assert openai_status["has_key"] is True
-    assert openai_status["masked_key"] == "sk-t...5678"
-    assert "OPENAI_API_KEY=sk-test-12345678" in env_path.read_text()
+    assert openai_status["masked_key"] == "********"
+    assert "sk-test-12345678" not in openai_status["masked_key"]
+    assert "OPENAI_API_KEY='sk-test-12345678'" in env_path.read_text()
     assert llm_router._registry is None
 
 
@@ -201,7 +202,8 @@ def test_get_llm_runtime_config_reads_existing_env(monkeypatch, tmp_path):
 
     anthropic_status = next(item for item in config["providers"] if item["provider"] == "anthropic")
     assert anthropic_status["has_key"] is True
-    assert anthropic_status["masked_key"] == "anth...1234"
+    assert anthropic_status["masked_key"] == "********"
+    assert "anthropic-secret-1234" not in (anthropic_status["masked_key"] or "")
 
 
 def test_update_llm_runtime_config_can_delete_saved_key(monkeypatch, tmp_path):

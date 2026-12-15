@@ -3,10 +3,14 @@
 import asyncio
 import ipaddress
 import socket
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
+
+import httpx
 
 from config import settings
 from libs.exceptions import ValidationError
+
+_MAX_REDIRECTS = 5
 
 
 def _is_blocked_ip(value: str) -> bool:
@@ -80,3 +84,42 @@ async def validate_url_dns(url: str) -> None:
         resolved_ip = entry[4][0]
         if _is_blocked_ip(resolved_ip):
             raise ValidationError("Internal URLs are not allowed")
+
+
+def _reject_url_text(url: str) -> None:
+    if any(char in url for char in ("\r", "\n", "\x00")):
+        raise ValidationError("Invalid URL")
+
+
+async def fetch_public_text(url: str, *, timeout: float = 15.0) -> tuple[int, str]:
+    """GET a public URL, checking and pinning every redirect hop.
+
+    DNS is resolved again inside ``PublicHTTPTransport`` and the socket is
+    connected to that address, so a name that flips to a private IP between
+    the preflight and the connect is refused. Environment proxies are ignored.
+    The body is read before the client closes.
+    """
+    from services.browser.public_http import PublicHTTPTransport
+
+    _reject_url_text(url)
+    async with httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=timeout,
+        transport=PublicHTTPTransport(),
+        trust_env=False,
+    ) as client:
+        current = url
+        for hop in range(_MAX_REDIRECTS + 1):
+            _reject_url_text(current)
+            validate_url(current)
+            await validate_url_dns(current)
+            response = await client.get(current)
+            if not response.is_redirect:
+                return response.status_code, response.text
+            location = response.headers.get("location")
+            if not location:
+                return response.status_code, response.text
+            if hop == _MAX_REDIRECTS:
+                break
+            current = urljoin(current, location)
+    raise ValidationError("Too many redirects")

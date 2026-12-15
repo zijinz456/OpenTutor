@@ -4,7 +4,17 @@ import uuid
 from typing import Optional
 from datetime import datetime
 
-from sqlalchemy import Index, String, DateTime, ForeignKey, Text, Float, func
+from sqlalchemy import (
+    Computed,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from models.compat import CompatUUID, CompatJSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -20,6 +30,17 @@ class UserPreference(Base):
     __tablename__ = "user_preferences"
     __table_args__ = (
         Index("ix_user_preference_user", "user_id"),
+        # NULL course/scene values are distinct under a plain UNIQUE, which is
+        # why SQLite could insert duplicates around the old SELECT ... FOR UPDATE.
+        # Generated keys collapse NULL to '' so ON CONFLICT has one identity.
+        UniqueConstraint(
+            "user_id",
+            "dimension",
+            "scope",
+            "course_key",
+            "scene_key",
+            name="uq_user_preference_identity",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
@@ -33,6 +54,15 @@ class UserPreference(Base):
 
     # Scene type for scene-scoped preferences (e.g. "exam_prep", "study_session")
     scene_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    # Stored generated columns. Writers must not set these; SQLite fills them.
+    course_key: Mapped[str] = mapped_column(
+        String(36),
+        Computed("COALESCE(course_id, '')", persisted=True),
+    )
+    scene_key: Mapped[str] = mapped_column(
+        String(50),
+        Computed("COALESCE(scene_type, '')", persisted=True),
+    )
 
     # Preference data
     dimension: Mapped[str] = mapped_column(String(50))  # e.g. "note_format", "detail_level", "language"
