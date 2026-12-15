@@ -610,6 +610,7 @@
   "mode.switch": "切换模式",
   "mode.current": "当前",
   "mode.confirmSwitch": "切换到此模式？你的区块布局将被替换为模式默认布局。",
+  "mode.undoSwitch": "撤销模式切换",
   "mode.badge.course_following": "跟课",
   "mode.badge.self_paced": "自学",
   "mode.badge.exam_prep": "备考",

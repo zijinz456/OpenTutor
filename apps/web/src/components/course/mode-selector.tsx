@@ -6,7 +6,7 @@ import { GraduationCap, Compass, Clock, Shield, ChevronDown } from "lucide-react
 import { syncCourseSpaceLayout } from "@/lib/block-system/layout-sync";
 import { useWorkspaceStore } from "@/store/workspace";
 import { LEARNING_MODE_LIST } from "@/lib/block-system/templates";
-import type { LearningMode } from "@/lib/block-system/types";
+import type { LearningMode, SpaceLayout } from "@/lib/block-system/types";
 import { useT } from "@/lib/i18n-context";
 
 const MODE_ICONS: Record<LearningMode, typeof GraduationCap> = {
@@ -40,10 +40,30 @@ export function ModeSelector({ onModeChange }: ModeSelectorProps) {
   const courseId = (params?.id as string) ?? "";
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState<LearningMode | null>(null);
+  const [modeChange, setModeChange] = useState<{
+    courseId: string;
+    previous: SpaceLayout;
+    applied: SpaceLayout;
+  } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
-  const currentMode = useWorkspaceStore((s) => s.spaceLayout.mode);
+  const spaceLayout = useWorkspaceStore((s) => s.spaceLayout);
+  const currentMode = spaceLayout.mode;
+  const previousLayout = useWorkspaceStore((s) => s.layoutHistory.at(-1));
   const setLearningMode = useWorkspaceStore((s) => s.setLearningMode);
+  const canUndoModeChange = modeChange?.courseId === courseId &&
+    modeChange.applied === spaceLayout && modeChange.previous === previousLayout;
+
+  const handleUndoModeChange = () => {
+    const state = useWorkspaceStore.getState();
+    if (!modeChange || modeChange.courseId !== courseId ||
+        state.spaceLayout !== modeChange.applied || state.layoutHistory.at(-1) !== modeChange.previous) return;
+    if (!state.undoLayout()) return;
+    const restored = useWorkspaceStore.getState().spaceLayout;
+    if (courseId) void syncCourseSpaceLayout(courseId, restored).catch(() => undefined);
+    if (restored.mode) onModeChange?.(restored.mode);
+    setModeChange(null);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -63,7 +83,9 @@ export function ModeSelector({ onModeChange }: ModeSelectorProps) {
       return;
     }
     if (confirming === mode) {
+      const previous = useWorkspaceStore.getState().spaceLayout;
       setLearningMode(mode);
+      setModeChange({ courseId, previous, applied: useWorkspaceStore.getState().spaceLayout });
       if (courseId) {
         void syncCourseSpaceLayout(courseId, useWorkspaceStore.getState().spaceLayout).catch(() => undefined);
       }
@@ -78,7 +100,7 @@ export function ModeSelector({ onModeChange }: ModeSelectorProps) {
   const CurrentIcon = currentMode ? MODE_ICONS[currentMode] : GraduationCap;
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative flex items-center gap-1" ref={ref}>
       <button
         type="button"
         onClick={() => { setOpen((v) => !v); setConfirming(null); }}
@@ -103,6 +125,16 @@ export function ModeSelector({ onModeChange }: ModeSelectorProps) {
         )}
         <ChevronDown className="size-3 text-muted-foreground" />
       </button>
+
+      {canUndoModeChange && (
+        <button
+          type="button"
+          onClick={handleUndoModeChange}
+          className="rounded-full px-2 py-1 text-xs text-muted-foreground hover:bg-muted/50"
+        >
+          {t("mode.undoSwitch")}
+        </button>
+      )}
 
       {open && (
         <div className="absolute right-0 top-full mt-1 z-50 w-[280px] rounded-2xl bg-popover p-1.5 card-shadow animate-fade-in">
