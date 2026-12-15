@@ -182,4 +182,51 @@ describe("useBlockPersistence", () => {
       }),
     ]);
   });
+
+  it("resets the previous course layout before persisting the next course", async () => {
+    const courseALayout = makeLayout([
+      {
+        id: "block-a",
+        type: "quiz",
+        position: 0,
+        size: "medium",
+        config: {},
+        visible: true,
+        source: "user",
+      },
+    ]);
+    localStorage.setItem("opentutor_blocks_course-a", JSON.stringify(courseALayout));
+    useWorkspaceStore.setState({
+      spaceLayout: makeLayout([]),
+      layoutHistory: [makeLayout([])],
+    });
+
+    const { rerender } = renderHook(
+      ({ courseId }: { courseId: string }) => useBlockPersistence(courseId, { metadata: {} }),
+      { initialProps: { courseId: "course-a" } },
+    );
+    await act(async () => {});
+    expect(useWorkspaceStore.getState().spaceLayout.blocks.map((block) => block.id)).toEqual(["block-a"]);
+
+    mockUpdateCourseLayout.mockClear();
+    rerender({ courseId: "course-b" });
+    await act(async () => {});
+
+    expect(useWorkspaceStore.getState().spaceLayout.blocks).toEqual([]);
+    expect(useWorkspaceStore.getState().layoutHistory).toEqual([]);
+    expect(useWorkspaceStore.getState().undoLayout()).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+
+    const courseBLayouts = mockUpdateCourseLayout.mock.calls
+      .filter((call) => call[0] === "course-b")
+      .map((call) => call[1] as { blocks: Array<{ id: string }> });
+    expect(courseBLayouts.length).toBeGreaterThan(0);
+    for (const layout of courseBLayouts) {
+      expect(layout.blocks).toEqual([]);
+    }
+    expect(localStorage.getItem("opentutor_blocks_course-b") ?? "").not.toContain("block-a");
+  });
 });

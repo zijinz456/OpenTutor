@@ -82,6 +82,7 @@ export async function parseApiError(res: Response): Promise<ApiError> {
 const MAX_RETRIES = 4;
 const RETRY_BASE_MS = 1500;
 const REQUEST_TIMEOUT_MS = 30_000;
+const IDEMPOTENT_METHODS = new Set(["GET", "HEAD"]);
 
 function isRetryable(status: number): boolean {
   return status >= 500 || status === 429;
@@ -89,6 +90,97 @@ function isRetryable(status: number): boolean {
 
 function retryDelay(attempt: number): number {
   return RETRY_BASE_MS * 2 ** attempt + Math.random() * 500;
+}
+
+function requestMethod(options?: RequestInit): string {
+  return (options?.method ?? "GET").toUpperCase();
+}
+
+function isIdempotentMethod(method: string): boolean {
+  return IDEMPOTENT_METHODS.has(method);
+}
+
+function isNetworkError(err: unknown): err is TypeError {
+  return (
+    err instanceof TypeError &&
+    (err.message.includes("fetch") ||
+      err.message.includes("network") ||
+      err.message === "Failed to fetch" ||
+      err.message.includes("NetworkError"))
+  );
+}
+
+function isAbortError(err: unknown): err is DOMException {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+function callerAbortError(): DOMException {
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
+/** Timeout plus the caller's signal. Aborting either one aborts the fetch. */
+function combineAbortSignals(timeoutSignal: AbortSignal, callerSignal?: AbortSignal | null): AbortSignal {
+  if (!callerSignal) return timeoutSignal;
+  return AbortSignal.any([timeoutSignal, callerSignal]);
+}
+
+async function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) throw callerAbortError();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(callerAbortError());
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Fetch with a 30s timeout. Retries apply only to idempotent GET/HEAD.
+ * The caller AbortSignal is combined with the timeout so cancellation is not dropped.
+ */
+async function fetchResilient(
+  path: string,
+  fetchOptions: RequestInit,
+  callerSignal?: AbortSignal | null,
+): Promise<Response> {
+  const retryable = isIdempotentMethod(requestMethod(fetchOptions));
+  let lastError: Error | undefined;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (callerSignal?.aborted) throw callerAbortError();
+    const timeoutController = new AbortController();
+    const timeoutId = setTimeout(() => timeoutController.abort(), REQUEST_TIMEOUT_MS);
+    const signal = combineAbortSignals(timeoutController.signal, callerSignal);
+    try {
+      const res = await fetch(`${API_BASE}${path}`, { ...fetchOptions, signal });
+      clearTimeout(timeoutId);
+      if (!res.ok && retryable && attempt < MAX_RETRIES && isRetryable(res.status)) {
+        lastError = await parseApiError(res);
+        await sleep(retryDelay(attempt), callerSignal);
+        continue;
+      }
+      return res;
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (callerSignal?.aborted) {
+        throw err instanceof Error ? err : callerAbortError();
+      }
+      const timedOut = timeoutController.signal.aborted || isAbortError(err);
+      if (retryable && attempt < MAX_RETRIES && (timedOut || isNetworkError(err))) {
+        lastError = isNetworkError(err) ? err : new TypeError("Request timed out");
+        await sleep(retryDelay(attempt), callerSignal);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError ?? new TypeError("Request failed");
 }
 
 function getCsrfToken(): string | undefined {
@@ -172,60 +264,20 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
     ...(options ?? {}),
     includeJsonContentType: true,
   });
+  const res = await fetchResilient(path, fetchOptions, options?.signal);
 
-  let lastError: Error | undefined;
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    try {
-      const res = await fetch(`${API_BASE}${path}`, {
-        ...fetchOptions,
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (!res.ok) {
-        const err = await parseApiError(res);
-        if (attempt < MAX_RETRIES && isRetryable(res.status)) {
-          lastError = err;
-          await new Promise((r) => setTimeout(r, retryDelay(attempt)));
-          continue;
-        }
-        showApiErrorToast(err);
-        throw err;
-      }
-
-      if (res.status === 204) {
-        return undefined as T;
-      }
-
-      const text = await res.text();
-      return text ? (JSON.parse(text) as T) : (undefined as T);
-    } catch (err) {
-      clearTimeout(timeoutId);
-      // Abort errors are retryable (request timed out)
-      if (err instanceof DOMException && err.name === "AbortError" && attempt < MAX_RETRIES) {
-        lastError = new TypeError("Request timed out");
-        await new Promise((r) => setTimeout(r, retryDelay(attempt)));
-        continue;
-      }
-      // Network errors (fetch throws TypeError for network failures).
-      // Only retry genuine network errors, not JSON.parse or other TypeErrors.
-      if (
-        err instanceof TypeError &&
-        attempt < MAX_RETRIES &&
-        (err.message.includes("fetch") || err.message.includes("network") || err.message === "Failed to fetch" || err.message.includes("NetworkError"))
-      ) {
-        lastError = err;
-        await new Promise((r) => setTimeout(r, retryDelay(attempt)));
-        continue;
-      }
-      throw err;
-    }
+  if (!res.ok) {
+    const err = await parseApiError(res);
+    showApiErrorToast(err);
+    throw err;
   }
 
-  throw lastError!;
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  return text ? (JSON.parse(text) as T) : (undefined as T);
 }
 
 export interface BinaryResponse {
@@ -239,52 +291,19 @@ export async function requestBlob(path: string, options?: RequestInit): Promise<
     ...(options ?? {}),
     includeJsonContentType: false,
   });
+  const res = await fetchResilient(path, fetchOptions, options?.signal);
 
-  let lastError: Error | undefined;
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    try {
-      const res = await fetch(`${API_BASE}${path}`, {
-        ...fetchOptions,
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (!res.ok) {
-        const err = await parseApiError(res);
-        if (attempt < MAX_RETRIES && isRetryable(res.status)) {
-          lastError = err;
-          await new Promise((r) => setTimeout(r, retryDelay(attempt)));
-          continue;
-        }
-        showApiErrorToast(err);
-        throw err;
-      }
-
-      const blob = await res.blob();
-      const fileName = parseFilenameFromDisposition(res.headers.get("Content-Disposition"));
-      return {
-        blob,
-        fileName,
-        contentType: res.headers.get("Content-Type") || "application/octet-stream",
-      };
-    } catch (err) {
-      clearTimeout(timeoutId);
-      if (err instanceof DOMException && err.name === "AbortError" && attempt < MAX_RETRIES) {
-        lastError = new TypeError("Request timed out");
-        await new Promise((r) => setTimeout(r, retryDelay(attempt)));
-        continue;
-      }
-      if (err instanceof TypeError && attempt < MAX_RETRIES) {
-        lastError = err;
-        await new Promise((r) => setTimeout(r, retryDelay(attempt)));
-        continue;
-      }
-      throw err;
-    }
+  if (!res.ok) {
+    const err = await parseApiError(res);
+    showApiErrorToast(err);
+    throw err;
   }
 
-  throw lastError!;
+  const blob = await res.blob();
+  const fileName = parseFilenameFromDisposition(res.headers.get("Content-Disposition"));
+  return {
+    blob,
+    fileName,
+    contentType: res.headers.get("Content-Type") || "application/octet-stream",
+  };
 }

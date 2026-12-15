@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useCourseStore } from "@/store/course";
+import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { getHealthStatus, type HealthStatus } from "@/lib/api";
 import { ttlCache } from "@/lib/cache";
 import { incrementSessionCount } from "@/lib/block-system/feature-unlock";
@@ -15,7 +15,7 @@ export function useCourseData(courseId: string) {
   // Use granular selectors to avoid re-rendering on every store change
   const activeCourse = useCourseStore((s) => s.activeCourse);
   const courses = useCourseStore((s) => s.courses);
-  const contentTree = useCourseStore((s) => s.contentTree);
+  const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
   const fetchCourses = useCourseStore((s) => s.fetchCourses);
   const setActiveCourse = useCourseStore((s) => s.setActiveCourse);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);

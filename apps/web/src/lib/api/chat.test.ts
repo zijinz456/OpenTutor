@@ -34,4 +34,29 @@ describe("streamChat", () => {
     expect(headers.get("X-CSRF-Token")).toBe("csrf-123");
     expect(headers.get("Content-Type")).toBe("application/json");
   });
+
+  it("yields the session id before the first token", async () => {
+    mockFetch.mockResolvedValueOnce(new Response(
+      [
+        "event: session",
+        "data: {\"session_id\":\"sess-early\"}",
+        "",
+        "event: message",
+        "data: {\"content\":\"Hi\"}",
+        "",
+        "event: done",
+        "data: {\"session_id\":\"sess-early\"}",
+        "",
+      ].join("\n"),
+      { status: 200, headers: { "Content-Type": "text/event-stream" } },
+    ));
+
+    const events = [];
+    for await (const event of streamChat({ courseId: "course-1", message: "hello" })) {
+      events.push(event);
+    }
+
+    expect(events.map((event) => event.type)).toEqual(["session", "content", "done"]);
+    expect(events[0]).toMatchObject({ type: "session", sessionId: "sess-early" });
+  });
 });

@@ -149,6 +149,53 @@ async def weekly_prep_job():
             logger.exception("Weekly prep failed for user %s", user_id)
 
 
+def _recent_chat_user_ids_stmt(cutoff: datetime):
+    """Users with a chat row at or after ``cutoff``.
+
+    ``chat_message_logs`` is keyed by ``session_id``. The owning user lives on
+    ``chat_sessions``, so the inactivity skip has to join the two tables.
+    """
+    from models.chat_message import ChatMessageLog
+    from models.chat_session import ChatSession
+
+    return (
+        select(ChatSession.user_id)
+        .join(ChatMessageLog, ChatMessageLog.session_id == ChatSession.id)
+        .where(ChatMessageLog.created_at >= cutoff)
+        .distinct()
+    )
+
+
+async def _recently_active_user_ids(
+    db,
+    *,
+    now: datetime | None = None,
+) -> set[uuid.UUID]:
+    """User ids with chat activity in the last 7 days, as UUID objects.
+
+    ORM UUID columns come back as strings from some drivers. Coerce every
+    value so membership tests against ``_get_user_ids()`` succeed.
+    """
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=7)
+    result = await db.execute(_recent_chat_user_ids_stmt(cutoff))
+    active: set[uuid.UUID] = set()
+    for row in result.all():
+        value = row[0]
+        if isinstance(value, uuid.UUID):
+            active.add(value)
+            continue
+        if value is None:
+            continue
+        try:
+            active.add(uuid.UUID(str(value)))
+        except (TypeError, ValueError):
+            logger.warning(
+                "Ignoring chat session user id that is not a UUID: %r",
+                value,
+            )
+    return active
+
+
 async def agenda_tick_job():
     """Unified agenda tick — the core proactive agent loop.
 
@@ -182,26 +229,24 @@ async def agenda_tick_job():
 
     user_ids = await _get_user_ids()
 
-    # D1 optimisation: skip users inactive for 7+ days
+    # Skip users with no chat activity in the last 7 days.
     active_user_ids: list[uuid.UUID] = []
     try:
         async with async_session() as _db:
-            from sqlalchemy import text as sa_text
-            from database import is_sqlite as _is_sq
-            if _is_sq():
-                _recent_q = "SELECT DISTINCT user_id FROM chat_messages WHERE created_at >= datetime('now', '-7 days')"
-            else:
-                _recent_q = "SELECT DISTINCT user_id FROM chat_messages WHERE created_at >= NOW() - INTERVAL '7 days'"
-            rows = await _db.execute(sa_text(_recent_q))
-            recent_active = {row[0] for row in rows.fetchall()}
+            recent_active = await _recently_active_user_ids(_db)
             for uid in user_ids:
-                if uid in recent_active:
+                uid_key = uid if isinstance(uid, uuid.UUID) else uuid.UUID(str(uid))
+                if uid_key in recent_active:
                     active_user_ids.append(uid)
                 else:
                     skipped_users += 1
-    except (SQLAlchemyError, ImportError) as e:
+    except (SQLAlchemyError, ImportError, ValueError) as e:
         active_user_ids = list(user_ids)  # Fallback: process everyone
-        logger.warning("Activity filter skipped (table may not exist): %s", e, exc_info=True)
+        logger.warning(
+            "Activity filter skipped (table may not exist): %s",
+            e,
+            exc_info=True,
+        )
 
     if skipped_users:
         logger.info("Agenda tick: skipping %d inactive users", skipped_users)

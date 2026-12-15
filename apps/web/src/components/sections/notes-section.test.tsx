@@ -16,9 +16,13 @@ beforeEach(() => {
     courses: [],
     activeCourse: null,
     contentTree: [],
+    contentTrees: {},
     ingestionJobs: [],
+    ingestionJobsByCourse: {},
     loading: false,
     error: null,
+    contentError: null,
+    jobsError: null,
   });
   vi.mocked(getContentTree).mockReset().mockResolvedValue([]);
 });

@@ -1,3 +1,5 @@
+import { LOCALE_STORAGE_KEY } from "./i18n";
+
 /**
  * Learner's Persona — persistent cross-session memory for the agent.
  * Tracks learning preferences, behavior patterns, and study rhythm.
@@ -112,7 +114,7 @@ export function formatStudyWindow(window: { dayOfWeek: number; hour: number }): 
   let dayName: string;
   try {
     const locale = typeof globalThis.localStorage !== "undefined"
-      ? localStorage.getItem("opentutor_locale") ?? "en"
+      ? localStorage.getItem(LOCALE_STORAGE_KEY) ?? "en"
       : "en";
     // Create a date that falls on the target day of week (Jan 2023 starts on Sun)
     const refDate = new Date(2023, 0, 1 + window.dayOfWeek);

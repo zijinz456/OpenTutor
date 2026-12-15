@@ -170,6 +170,7 @@ type StreamEvent =
   | { type: "tool_progress"; tool: string; message: string; step: number; total: number }
   | { type: "clarify"; clarify: ClarifyOption }
   | { type: "block_update"; operations: BlockUpdateOp[]; cognitiveState: CognitiveState; explanation: string; interventionIds?: Record<string, string> }
+  | { type: "session"; sessionId: string }
   | { type: "done"; sessionId?: string; agent?: string; intent?: string; tokens?: number; metadata?: ChatMessageMetadata }
   | { type: "warning"; warningType: string; message: string };
 
@@ -354,6 +355,8 @@ export async function* streamChat(
           explanation: (data.explanation ?? "") as string,
           interventionIds: (data.intervention_ids ?? undefined) as Record<string, string> | undefined,
         };
+      } else if (resolvedEvent === "session" && data.session_id) {
+        yield { type: "session", sessionId: String(data.session_id) };
       } else if (resolvedEvent === "done") {
         yield {
           type: "done",

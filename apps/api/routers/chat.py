@@ -166,6 +166,13 @@ async def chat_stream(
     async def event_generator():
         import asyncio
 
+        # The client must learn the session id before the first token. Aborting
+        # the first reply otherwise starts a second session on the next send.
+        yield {
+            "event": "session",
+            "data": json.dumps({"session_id": str(session.id)}),
+        }
+
         try:
             async with StreamSlot(user.id):
                 assistant_chunks: list[str] = []

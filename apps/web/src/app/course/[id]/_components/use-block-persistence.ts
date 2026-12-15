@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useRef } from "react";
 import { syncCourseSpaceLayout } from "@/lib/block-system/layout-sync";
 import { useWorkspaceStore } from "@/store/workspace";
-import type { LearningMode } from "@/lib/block-system/types";
+import type { LearningMode, SpaceLayout } from "@/lib/block-system/types";
 import { buildLayoutFromMode } from "@/lib/block-system/templates";
 import { loadStoredSpaceLayout, parseSpaceLayout } from "@/lib/block-system/layout-storage";
+
+const EMPTY_LAYOUT: SpaceLayout = { templateId: null, blocks: [], columns: 2 };
 
 export function useBlockPersistence(
   courseId: string,
@@ -27,6 +29,8 @@ export function useBlockPersistence(
     if (lastCourseIdRef.current !== courseId) {
       lastCourseIdRef.current = courseId;
       blocksInitialized.current = false;
+      // Drop the previous course's blocks before any persist for this courseId.
+      loadBlocks(EMPTY_LAYOUT);
     }
     if (blocksInitialized.current) return;
 

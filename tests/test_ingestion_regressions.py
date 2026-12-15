@@ -1,16 +1,20 @@
 import sys
 import uuid
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import xxhash
 
 from services.ingestion.document_loader import _crawl_result_to_extraction
+from services.ingestion.dispatch import dispatch_content as real_dispatch_content
 from services.ingestion.pipeline import detect_mime_type
 from services.ingestion.pipeline import run_ingestion_pipeline
 from services.parser.pdf import _markdown_to_tree
 from services.parser.url import scrape_url_to_tree
 from models.content import CourseContentTree
+from models.ingestion import Assignment
 
 
 class _FakeDB:
@@ -80,6 +84,12 @@ def test_markdown_tree_no_heading_fallback_keeps_parent_links():
 
     assert len(nodes) >= 1
     _assert_no_orphans(nodes)
+
+
+def test_log_filename_collapses_line_breaks():
+    from services.ingestion.pipeline import _log_filename
+
+    assert _log_filename("notes.pdf\r\nINFO forged") == "notes.pdf  INFO forged"
 
 
 def test_detect_mime_type_fallback_on_detector_errors():
@@ -256,6 +266,87 @@ async def test_run_ingestion_pipeline_preserves_original_error_when_setup_fails_
 
     assert job.status == "failed"
     assert job.error_message == "mime detection broke"
+    assert job.content_hash is None
     assert getattr(job, "_canvas_file_urls", []) == []
     assert getattr(job, "_canvas_quiz_questions", []) == []
     assert getattr(job, "_canvas_assignments_data", []) == []
+
+
+@pytest.mark.asyncio
+async def test_canvas_due_dates_are_visible_to_dispatch():
+    """Canvas assignment payloads must be on the job before dispatch reads them."""
+    db = _FakeDB()
+    assignments = [{"name": "Problem Set 1", "due_at": "2026-04-01T23:59:00Z"}]
+    file_urls = [{"url": "https://canvas.example.edu/files/1", "name": "notes.pdf"}]
+    quiz_questions = [{"question": "What is a derivative?"}]
+    deep = SimpleNamespace(
+        content="Canvas home page.",
+        file_urls=file_urls,
+        quiz_questions=quiz_questions,
+        assignments_data=assignments,
+        pages_fetched=2,
+        modules_found=1,
+        title="Linear Algebra",
+    )
+    seen = {}
+
+    async def _spy_dispatch(session, job):
+        seen["assignments"] = list(getattr(job, "_canvas_assignments_data", []) or [])
+        seen["files"] = list(getattr(job, "_canvas_file_urls", []) or [])
+        seen["quizzes"] = list(getattr(job, "_canvas_quiz_questions", []) or [])
+        return await real_dispatch_content(session, job)
+
+    with (
+        patch(
+            "services.scraper.canvas_detector.detect_canvas_url",
+            return_value=SimpleNamespace(is_canvas=True),
+        ),
+        patch(
+            "services.ingestion.document_loader._try_canvas_api_deep",
+            new=AsyncMock(return_value=deep),
+        ),
+        patch("services.ingestion.pipeline._dispatch_content", new=_spy_dispatch),
+    ):
+        job = await run_ingestion_pipeline(
+            db=db,
+            user_id=uuid.uuid4(),
+            url="https://canvas.example.edu/courses/7",
+            filename="course.html",
+            course_id=uuid.uuid4(),
+            session_name="canvas-session",
+        )
+
+    assert seen["assignments"] == assignments
+    assert seen["files"] == file_urls
+    assert seen["quizzes"] == quiz_questions
+    deadlines = [
+        row for row in db.added
+        if isinstance(row, Assignment) and row.title == "Problem Set 1"
+    ]
+    assert len(deadlines) == 1
+    assert deadlines[0].due_date == datetime(2026, 4, 1, 23, 59, tzinfo=timezone.utc)
+    assert job._canvas_assignments_data == assignments
+
+
+@pytest.mark.asyncio
+async def test_url_ingestion_hashes_extracted_text():
+    db = _FakeDB()
+    extracted = (
+        "# Chapter 1\n"
+        "Section 1.1 overview with enough descriptive text to exceed fifty characters."
+    )
+
+    with patch(
+        "services.ingestion.pipeline.extract_content_with_title",
+        return_value=("Chapter 1", extracted),
+    ):
+        job = await run_ingestion_pipeline(
+            db=db,
+            user_id=uuid.uuid4(),
+            url="https://example.com/lesson",
+            filename="lesson.html",
+            course_id=uuid.uuid4(),
+        )
+
+    assert job.content_hash == xxhash.xxh64(extracted.encode("utf-8")).hexdigest()
+    assert job.source_type == "url"
