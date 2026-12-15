@@ -221,6 +221,50 @@ def _rebuild(connection, table):
         index.create(connection, checkfirst=True)
 
 
+_INGESTION_HASH_DEDUPE = sa.text(
+    """
+    UPDATE ingestion_jobs
+    SET content_hash = NULL
+    WHERE id IN (
+        SELECT id FROM (
+            SELECT id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY user_id, course_id, content_hash
+                       ORDER BY CASE
+                           WHEN status IN ('completed', 'embedding') THEN 0
+                           ELSE 1
+                       END,
+                       created_at ASC,
+                       id ASC
+                   ) AS rn
+            FROM ingestion_jobs
+            WHERE content_hash IS NOT NULL
+              AND course_id IS NOT NULL
+        ) ranked
+        WHERE rn > 1
+    )
+    """
+)
+
+
+def release_duplicate_ingestion_hashes(connection) -> None:
+    """Keep one hash per (user, course) before the unique constraint is applied.
+
+    Completed and embedding rows win over failed ones. Extra hashes are
+    cleared rather than deleting jobs, which other tables still reference.
+    NULL course_id and NULL content_hash are left alone: the unique constraint
+    treats those NULLs as distinct.
+    """
+    inspector = sa.inspect(connection)
+    if "ingestion_jobs" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("ingestion_jobs")}
+    needed = {"id", "user_id", "course_id", "content_hash", "status", "created_at"}
+    if not needed <= columns:
+        return
+    connection.execute(_INGESTION_HASH_DEDUPE)
+
+
 def upgrade_schema(connection):
     """Upgrade inside a caller-owned write transaction with FK checks disabled."""
     missing, rebuild, indexes = schema_changes(connection)
@@ -234,6 +278,9 @@ def upgrade_schema(connection):
     tables = sa.inspect(connection).get_table_names()
     backup = _backup(connection) if tables else None
     Base.metadata.create_all(connection)
+    # Clear duplicate hashes before rebuilding ingestion_jobs onto the
+    # (user_id, course_id, content_hash) unique constraint.
+    release_duplicate_ingestion_hashes(connection)
     for name in rebuild:
         _rebuild(connection, Base.metadata.tables[name])
     for index in indexes:

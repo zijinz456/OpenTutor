@@ -25,6 +25,16 @@ class IngestionJob(Base):
     """Tracks file/URL ingestion through the classification pipeline."""
 
     __tablename__ = "ingestion_jobs"
+    __table_args__ = (
+        # NULL content_hash stays repeatable (in-progress and failed rows).
+        # NULL course_id is also distinct, so dedup lookup still uses LIMIT 1.
+        sa.UniqueConstraint(
+            "user_id",
+            "course_id",
+            "content_hash",
+            name="uq_ingestion_job_user_course_hash",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("users.id", ondelete="CASCADE"))
