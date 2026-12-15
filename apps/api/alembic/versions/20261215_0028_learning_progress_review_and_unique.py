@@ -7,8 +7,8 @@ something to conflict on.
 
 SQLite applies the same shape from the models during `alembic upgrade head`.
 
-Revision ID: 20261215_0027
-Revises: 20261028_0026
+Revision ID: 20261215_0028
+Revises: 20261215_0027
 """
 
 from alembic import op
@@ -16,8 +16,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "20261215_0027"
-down_revision = "20261028_0026"
+revision = "20261215_0028"
+down_revision = "20261215_0027"
 branch_labels = None
 depends_on = None
 
