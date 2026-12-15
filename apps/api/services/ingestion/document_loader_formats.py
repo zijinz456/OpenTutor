@@ -23,6 +23,12 @@ logger = logging.getLogger(__name__)
 # Office formats handled by loader_dict (GPT-Researcher pattern)
 OFFICE_EXTENSIONS = {"doc", "docx", "pptx", "csv", "xls", "xlsx"}
 
+# Zip-bomb ceilings for DOCX/PPTX/XLSX. A normal lecture deck stays far under
+# these; the limits stop a small upload from expanding without bound.
+MAX_OFFICE_ZIP_ENTRIES = 1024
+MAX_OFFICE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_OFFICE_COMPRESSION_RATIO = 100
+
 # Text formats read directly
 TEXT_EXTENSIONS = {"txt", "md", "rst"}
 
@@ -161,6 +167,54 @@ def _extract_html_fallback(file_path: str) -> tuple[str, str]:
         return Path(file_path).stem, ""
 
 
+def assert_office_archive_safe(file_path: str) -> None:
+    """Reject office zips that expand too far, too densely, or into too many entries.
+
+    Legacy OLE ``.doc``/``.xls`` files are not zips and are left to the parser.
+    Header sizes are not trusted on their own: each entry is decompressed up
+    to the uncompressed ceiling and then discarded.
+    """
+    if not zipfile.is_zipfile(file_path):
+        return
+    try:
+        with zipfile.ZipFile(file_path) as archive:
+            infos = archive.infolist()
+            if len(infos) > MAX_OFFICE_ZIP_ENTRIES:
+                raise ValueError(f"Office archive has too many entries ({len(infos)})")
+            total_compressed = 0
+            total_uncompressed = 0
+            for info in infos:
+                if info.file_size < 0:
+                    raise ValueError("Office archive entry size is invalid")
+                total_compressed += max(info.compress_size, 0)
+                if info.is_dir():
+                    continue
+                with archive.open(info, "r") as handle:
+                    entry_size = 0
+                    while True:
+                        chunk = handle.read(64 * 1024)
+                        if not chunk:
+                            break
+                        entry_size += len(chunk)
+                        size_now = total_uncompressed + entry_size
+                        limit = MAX_OFFICE_UNCOMPRESSED_BYTES
+                        if entry_size > limit or size_now > limit:
+                            raise ValueError(
+                                "Office archive uncompressed size exceeds the limit"
+                            )
+                total_uncompressed += entry_size
+            if total_compressed <= 0:
+                if total_uncompressed > 0:
+                    raise ValueError(
+                        "Office archive compression ratio exceeds the limit"
+                    )
+                return
+            if total_uncompressed / total_compressed > MAX_OFFICE_COMPRESSION_RATIO:
+                raise ValueError("Office archive compression ratio exceeds the limit")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Office archive could not be inspected safely") from exc
+
+
 def _extract_with_loader_dict(file_path: str, ext: str) -> tuple[str, str]:
     """DOCX/PPTX/XLSX/CSV extraction using GPT-Researcher's loader_dict pattern.
 
@@ -187,6 +241,8 @@ def _extract_with_loader_dict(file_path: str, ext: str) -> tuple[str, str]:
         if not factory:
             return Path(file_path).stem, ""
 
+        if ext in {"doc", "docx", "pptx", "xlsx", "xls"}:
+            assert_office_archive_safe(file_path)
         loader = factory(file_path)
         docs = loader.load()
         content = "\n\n".join(doc.page_content for doc in docs if doc.page_content)
@@ -224,6 +280,7 @@ def _extract_office_fallback(file_path: str, ext: str) -> tuple[str, str]:
 def _extract_docx_fallback(file_path: str) -> tuple[str, str]:
     """DOCX fallback: extract paragraphs + tables via python-docx."""
     try:
+        assert_office_archive_safe(file_path)
         from docx import Document
 
         doc = Document(file_path)
@@ -255,6 +312,7 @@ def _extract_docx_fallback(file_path: str) -> tuple[str, str]:
 def _extract_pptx_fallback(file_path: str) -> tuple[str, str]:
     """PPTX fallback: extract slide text + speaker notes via python-pptx."""
     try:
+        assert_office_archive_safe(file_path)
         from pptx import Presentation
 
         prs = Presentation(file_path)
@@ -300,6 +358,7 @@ def _extract_pptx_fallback(file_path: str) -> tuple[str, str]:
 def _extract_xlsx_fallback(file_path: str) -> tuple[str, str]:
     """XLSX fallback: extract sheets as markdown tables via openpyxl."""
     try:
+        assert_office_archive_safe(file_path)
         import shutil
         import tempfile
         from openpyxl import load_workbook
@@ -378,6 +437,12 @@ def _extract_pk_office_file(file_path: str) -> tuple[str, str]:
     which Office format it is without inspecting ZIP internals.
     """
     import zipfile
+
+    try:
+        assert_office_archive_safe(file_path)
+    except ValueError as exc:
+        logger.warning("Refusing office archive %s: %s", Path(file_path).name, exc)
+        return Path(file_path).stem, ""
 
     # Peek inside the ZIP to guess the format from content_types or paths
     actual_format = None

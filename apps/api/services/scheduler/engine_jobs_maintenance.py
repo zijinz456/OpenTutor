@@ -13,6 +13,7 @@ import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urljoin, urlparse
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -391,6 +392,72 @@ async def memory_consolidation_job():
 # - fsrs_review_job       → forgetting_risk signal
 
 
+def _hostname_in_domain(hostname: str, domain: str) -> bool:
+    """True when ``hostname`` is ``domain`` or a subdomain of it."""
+    host = hostname.lower().strip(".").rstrip(".")
+    suffix = domain.lower().lstrip(".").strip(".").rstrip(".")
+    if not host or not suffix:
+        return False
+    return host == suffix or host.endswith("." + suffix)
+
+
+def canvas_keepalive_target(domain: str, check_url: str | None) -> str | None:
+    """Return the ping URL, or None when it is not on the Canvas domain.
+
+    A mismatched ``check_url`` would send the session cookies to another host.
+    """
+    if not domain or not check_url:
+        return None
+    parsed = urlparse(check_url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    if not _hostname_in_domain(parsed.hostname, domain):
+        return None
+    if "/api/v1" in check_url:
+        target = check_url.strip()
+    else:
+        target = check_url.strip().rstrip("/") + "/api/v1/users/self"
+    target_host = urlparse(target).hostname
+    if not target_host or not _hostname_in_domain(target_host, domain):
+        return None
+    return target
+
+
+def canvas_keepalive_cookies(cookies: list[dict], domain: str):
+    """Build a jar that only carries cookies scoped to the Canvas domain."""
+    import httpx
+
+    jar = httpx.Cookies()
+    for cookie in cookies:
+        name = cookie.get("name")
+        value = cookie.get("value")
+        cookie_domain = str(cookie.get("domain") or "").strip()
+        if not name or value is None or not cookie_domain:
+            continue
+        if not _hostname_in_domain(domain, cookie_domain):
+            continue
+        jar.set(
+            str(name),
+            str(value),
+            domain=cookie_domain.lstrip("."),
+            path=str(cookie.get("path") or "/"),
+        )
+    return jar
+
+
+def _canvas_redirect_is_logout(target: str, domain: str, response) -> bool:
+    if response.status_code in (401, 403):
+        return True
+    if not response.is_redirect:
+        return False
+    location = response.headers.get("location") or ""
+    if "login" in location.lower():
+        return True
+    redirected = urljoin(target, location)
+    redirected_host = urlparse(redirected).hostname or ""
+    return not _hostname_in_domain(redirected_host, domain)
+
+
 async def canvas_session_keepalive_job():
     """Keep Canvas sessions alive by periodically visiting the check URL.
 
@@ -433,41 +500,53 @@ async def canvas_session_keepalive_job():
 
                 try:
                     state = SessionManager._load_state_json(state_path)
-                    cookie_jar = {
-                        c["name"]: c["value"] for c in state.get("cookies", [])
-                    }
-                    if not cookie_jar:
+                    ping_url = canvas_keepalive_target(
+                        session.domain, session.check_url
+                    )
+                    cookie_jar = canvas_keepalive_cookies(
+                        state.get("cookies", []), session.domain
+                    )
+                    if ping_url is None or not list(cookie_jar.jar):
+                        logger.info(
+                            "Canvas keep-alive skipped for %s",
+                            session.session_name,
+                        )
                         skipped += 1
                         continue
 
+                    # Do not follow redirects: a domainless jar plus
+                    # follow_redirects would send every cookie to the next host.
                     async with httpx.AsyncClient(
                         cookies=cookie_jar,
-                        follow_redirects=True,
+                        follow_redirects=False,
                         timeout=10.0,
+                        trust_env=False,
                     ) as client:
-                        # Lightweight ping — Canvas /api/v1/users/self returns small JSON
-                        ping_url = (
-                            session.check_url.rstrip("/") + "/api/v1/users/self"
-                            if "/api/v1" not in session.check_url
-                            else session.check_url
-                        )
                         resp = await client.get(ping_url)
 
-                    final_url = str(resp.url).lower()
-                    if resp.status_code in (401, 403) or "login" in final_url:
+                    if _canvas_redirect_is_logout(ping_url, session.domain, resp):
                         logger.info(
-                            "Canvas session expired (status=%d url=%s): %s",
-                            resp.status_code, final_url, session.session_name,
+                            "Canvas session expired (status=%d): %s",
+                            resp.status_code, session.session_name,
                         )
                         session.is_valid = False
                         expired += 1
+                    elif resp.is_redirect:
+                        skipped += 1
                     else:
-                        # Merge any refreshed cookies back into the saved state
-                        refreshed = dict(resp.cookies)
+                        refreshed = {
+                            (morsel.name, morsel.domain.lstrip(".")): morsel.value
+                            for morsel in resp.cookies.jar
+                            if _hostname_in_domain(session.domain, morsel.domain)
+                        }
                         if refreshed:
                             for cookie in state.get("cookies", []):
-                                if cookie["name"] in refreshed:
-                                    cookie["value"] = refreshed[cookie["name"]]
+                                key = (
+                                    cookie.get("name"),
+                                    str(cookie.get("domain", "")).lstrip("."),
+                                )
+                                if key in refreshed:
+                                    cookie["value"] = refreshed[key]
                             state_path.write_text(
                                 _encrypt_data(json.dumps(state, indent=2))
                             )

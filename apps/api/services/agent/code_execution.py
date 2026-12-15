@@ -13,7 +13,6 @@ Provides safe execution of student code snippets with:
 - Captured stdout/stderr for explanation
 """
 
-import ast
 import asyncio
 from contextvars import ContextVar
 import json
@@ -91,52 +90,6 @@ def push_sandbox_backend_override(backend: str):
 
 def pop_sandbox_backend_override(token) -> None:
     _sandbox_backend_override.reset(token)
-
-
-class _ASTSafetyVisitor(ast.NodeVisitor):
-    """AST-level safety check — defence-in-depth against regex bypass."""
-
-    BLOCKED_MODULES = {
-        "os", "sys", "subprocess", "shutil", "socket", "http", "urllib",
-        "requests", "pathlib", "importlib", "ctypes", "pickle", "signal",
-        "multiprocessing", "threading", "asyncio", "io", "builtins",
-        "code", "codeop", "compileall", "dis", "inspect", "pdb",
-        "runpy", "traceback", "webbrowser", "xmlrpc", "ftplib", "smtplib",
-    }
-    BLOCKED_CALLS = {"eval", "exec", "compile", "open", "__import__", "breakpoint", "globals", "locals", "getattr", "setattr", "delattr", "vars", "dir"}
-    BLOCKED_ATTRS = {"__subclasses__", "__bases__", "__mro__", "__builtins__", "__globals__", "__code__"}
-
-    def __init__(self):
-        self.errors: list[str] = []
-
-    def visit_Import(self, node: ast.Import):
-        for alias in node.names:
-            top = alias.name.split(".")[0]
-            if top in self.BLOCKED_MODULES:
-                self.errors.append(f"Blocked import: {alias.name}")
-        self.generic_visit(node)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom):
-        if node.module:
-            top = node.module.split(".")[0]
-            if top in self.BLOCKED_MODULES:
-                self.errors.append(f"Blocked import: {node.module}")
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call):
-        name = None
-        if isinstance(node.func, ast.Name):
-            name = node.func.id
-        elif isinstance(node.func, ast.Attribute):
-            name = node.func.attr
-        if name in self.BLOCKED_CALLS:
-            self.errors.append(f"Blocked call: {name}()")
-        self.generic_visit(node)
-
-    def visit_Attribute(self, node: ast.Attribute):
-        if node.attr in self.BLOCKED_ATTRS:
-            self.errors.append(f"Blocked attribute access: {node.attr}")
-        self.generic_visit(node)
 
 
 class CodeExecutionAgent(BaseAgent):
@@ -225,16 +178,13 @@ class CodeExecutionAgent(BaseAgent):
             if not has_break:
                 return False, "Potential infinite loop detected (while True without break)"
 
-        # Layer 2: AST-level safety check (catches regex bypass attempts)
-        try:
-            tree = ast.parse(code)
-        except SyntaxError:
-            # Let the actual execution report syntax errors
-            return True, "OK"
-        visitor = _ASTSafetyVisitor()
-        visitor.visit(tree)
-        if visitor.errors:
-            return False, f"AST safety check failed: {visitor.errors[0]}"
+        # Layer 2: the subprocess runner's allowlist. A name blacklist misses
+        # operator.attrgetter("__class__") and __getattribute__("__globals__").
+        from services.agent.sandbox_runner import validate_sandbox_code
+
+        problem = validate_sandbox_code(code)
+        if problem and not problem.startswith("SyntaxError"):
+            return False, f"AST safety check failed: {problem}"
 
         return True, "OK"
 

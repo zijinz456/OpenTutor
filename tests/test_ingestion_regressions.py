@@ -157,10 +157,14 @@ async def test_local_html_uses_fallback_when_browser_is_unavailable(unavailable_
 
 
 @pytest.mark.asyncio
-async def test_url_extraction_uses_fallback_when_browser_is_unavailable(unavailable_crawler):
+async def test_url_extraction_uses_fallback_when_browser_is_unavailable(unavailable_crawler, monkeypatch):
     from services.ingestion.document_loader import extract_content_batch, extract_content_rich
     from services.ingestion.document_loader_extractors import _try_crawl4ai_url
 
+    monkeypatch.setattr(
+        "services.ingestion.document_loader_extractors._fetch_public_html",
+        AsyncMock(return_value="<html><body>lesson</body></html>"),
+    )
     assert await _try_crawl4ai_url("https://example.com/lesson") is None
     with patch("services.ingestion.document_loader._extract_from_url", new=AsyncMock(return_value=("Lesson", "Material"))):
         result = await extract_content_rich("https://example.com/lesson")

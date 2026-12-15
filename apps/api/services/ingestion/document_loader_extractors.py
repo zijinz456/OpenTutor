@@ -48,18 +48,39 @@ def _build_crawl4ai_config(query: str | None = None):
     )
 
 
+async def _fetch_public_html(url: str) -> str | None:
+    """Fetch URL text through the pinned public client, or return None."""
+    from libs.exceptions import ValidationError
+    from libs.url_validation import fetch_public_text
+
+    try:
+        status, text = await fetch_public_text(url)
+    except (ValidationError, OSError, httpx.HTTPError):
+        logger.debug("Public fetch blocked or failed", exc_info=True)
+        return None
+    if status != 200 or not text:
+        return None
+    return text
+
+
 async def _try_crawl4ai_url(url: str, query: str | None = None) -> tuple[str, str] | None:
     """Layer 1: Crawl4AI -- handles web pages and PDF URLs uniformly.
 
     When query is provided, enables BM25 content filtering to extract only
     query-relevant sections from noisy web pages (Crawl4AI BM25ContentFilter).
+
+    The crawler receives HTML we already fetched. It must not resolve the
+    URL itself: its browser would follow redirects and re-resolve DNS.
     """
     try:
         from crawl4ai import AsyncWebCrawler
 
+        html = await _fetch_public_html(url)
+        if not html:
+            return None
         async with AsyncWebCrawler() as crawler:
             config = _build_crawl4ai_config(query)
-            result = await crawler.arun(url=url, config=config)
+            result = await crawler.arun(url=f"raw:{html}", config=config)
             if result.success:
                 md = result.markdown
                 # Prefer BM25-filtered markdown when query was provided
@@ -83,16 +104,13 @@ async def _try_crawl4ai_url(url: str, query: str | None = None) -> tuple[str, st
 
 
 async def _try_httpx_clean_soup(url: str) -> tuple[str, str] | None:
-    """Layer 2: httpx fetch + GPT-Researcher clean_soup() HTML cleaning."""
+    """Layer 2: pinned public fetch + GPT-Researcher clean_soup() HTML cleaning."""
     try:
-        import httpx
         from bs4 import BeautifulSoup
 
-        async with httpx.AsyncClient(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(url)
-            if resp.status_code != 200:
-                return None
-            html = resp.text
+        html = await _fetch_public_html(url)
+        if not html:
+            return None
 
         soup = BeautifulSoup(html, "lxml")
         from services.ingestion.document_loader_html import clean_soup, extract_title, get_text_from_soup
@@ -113,18 +131,22 @@ async def _try_httpx_clean_soup(url: str) -> tuple[str, str] | None:
 
 
 async def _try_trafilatura_url(url: str) -> tuple[str, str] | None:
-    """Layer 3: trafilatura fallback (runs in thread to avoid blocking loop)."""
-    return await asyncio.to_thread(_try_trafilatura_url_sync, url)
+    """Layer 3: trafilatura fallback (runs in thread to avoid blocking loop).
+
+    trafilatura.fetch_url follows redirects and resolves DNS on its own.
+    The HTML is fetched with the pinned client, then only parsed here.
+    """
+    downloaded = await _fetch_public_html(url)
+    if not downloaded:
+        return None
+    return await asyncio.to_thread(_extract_trafilatura_html, downloaded, url)
 
 
-def _try_trafilatura_url_sync(url: str) -> tuple[str, str] | None:
-    """Synchronous trafilatura fallback implementation."""
+def _extract_trafilatura_html(downloaded: str, url: str) -> tuple[str, str] | None:
+    """Parse HTML already fetched by the pinned public client."""
     try:
         import trafilatura
 
-        downloaded = trafilatura.fetch_url(url)
-        if not downloaded:
-            return None
         content = trafilatura.extract(
             downloaded,
             include_links=True,
