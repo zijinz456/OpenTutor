@@ -199,6 +199,28 @@ async def test_fetch_public_text_ignores_env_proxy(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_fetch_public_text_keeps_path_query_and_port(monkeypatch):
+    from libs.url_validation import fetch_public_text
+
+    seen = {}
+
+    async def network(request):
+        seen["url"] = str(request.url)
+        seen["host"] = request.headers["host"]
+        seen["sni"] = request.extensions["sni_hostname"]
+        return httpx.Response(200, text="ok")
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", _public_dns())
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", _mock_transport(network))
+    status, text = await fetch_public_text("https://public.example:8443/a/b?q=1&x=2")
+    assert status == 200
+    assert text == "ok"
+    assert seen["url"] == "https://8.8.8.8:8443/a/b?q=1&x=2"
+    assert seen["host"] == "public.example:8443"
+    assert seen["sni"] == "public.example"
+
+
+@pytest.mark.asyncio
 async def test_crawl4ai_and_trafilatura_parse_prefetched_html(monkeypatch):
     from services.ingestion import document_loader_extractors as extractors
 

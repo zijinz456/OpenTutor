@@ -21,6 +21,34 @@ def _host_header_hostname(header: str) -> str:
     return header.split(":", 1)[0]
 
 
+def _fetch_target(request: httpx.Request) -> httpx.URL:
+    """Apply a pinned fetch's path, query, and port without changing its host."""
+    path = request.extensions.get("public_fetch_path")
+    query = request.extensions.get("public_fetch_query")
+    port = request.extensions.get("public_fetch_port")
+    if path is None and query is None and port is None:
+        return request.url
+    if (
+        not isinstance(path, str)
+        or not path.startswith("/")
+        or any(char in path for char in ("\r", "\n", "\x00", "\\"))
+    ):
+        raise httpx.ConnectError("Non-public destination blocked", request=request)
+    if query is not None and (
+        not isinstance(query, str)
+        or any(char in query for char in ("\r", "\n", "\x00"))
+    ):
+        raise httpx.ConnectError("Non-public destination blocked", request=request)
+    if port is not None and (not isinstance(port, int) or not 1 <= port <= 65535):
+        raise httpx.ConnectError("Non-public destination blocked", request=request)
+    raw_path = path.encode("utf-8")
+    if query:
+        raw_path += b"?" + query.encode("utf-8")
+    if port is None:
+        return request.url.copy_with(raw_path=raw_path)
+    return request.url.copy_with(raw_path=raw_path, port=port)
+
+
 def _sni_hostname(request: httpx.Request) -> str:
     """Keep TLS aimed at the original name when the URL host is a pinned IP."""
     raw = request.url.raw_host.decode("ascii")
@@ -118,11 +146,12 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
             raise httpx.ConnectError(
                 "Only public HTTP(S) destinations are allowed", request=request
             )
+        target = _fetch_target(request)
         if request.extensions.get("validated_public_ips"):
             addresses = self._pinned_addresses(request)
         else:
             addresses = await self._resolve(request)
-        origin = (request.url.scheme, request.url.host, request.url.port)
+        origin = (target.scheme, target.host, target.port)
         if origin not in self._transports:
             self._transports[origin] = httpx.AsyncHTTPTransport()
         for index, address in enumerate(addresses):
@@ -130,7 +159,7 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
             extensions["sni_hostname"] = _sni_hostname(request)
             pinned = httpx.Request(
                 request.method,
-                request.url.copy_with(host=address),
+                target.copy_with(host=address),
                 headers=request.headers,
                 stream=request.stream,
                 extensions=extensions,

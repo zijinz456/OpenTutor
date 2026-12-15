@@ -3,7 +3,7 @@
 import asyncio
 import ipaddress
 import socket
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -142,15 +142,6 @@ async def _pinned_public_ips(hostname: str) -> list[_IpAddress]:
     return unique
 
 
-def _encoded_suffix(parsed) -> str:
-    path = quote(parsed.path or "/", safe="/%")
-    if not path.startswith("/"):
-        path = "/" + path
-    if not parsed.query:
-        return path
-    return path + "?" + quote(parsed.query, safe="&=%+")
-
-
 def _host_header(hostname: str, port: int | None, scheme: str) -> str:
     try:
         name = _ip_host(ipaddress.ip_address(hostname))
@@ -168,10 +159,11 @@ def _host_header(hostname: str, port: int | None, scheme: str) -> str:
 async def fetch_public_text(url: str, *, timeout: float = 15.0) -> tuple[int, str]:
     """GET a public URL, checking and pinning every redirect hop.
 
-    Each request target is assembled from a checked scheme, an IP returned by
-    a fresh DNS lookup, and an encoded path. The original hostname is sent
-    only as the Host header (and TLS SNI). A name that flips to a private IP
-    on that lookup is refused before the socket connects. Environment proxies
+    The URL passed to the client is only a checked scheme plus an IP from a
+    fresh DNS lookup. Path, query, and port are applied by the transport after
+    that IP is pinned, so they cannot change the destination. The original
+    hostname is sent only as the Host header and TLS SNI. A name that flips to
+    a private IP is refused before the socket connects. Environment proxies
     are ignored. The body is read before the client closes.
     """
     from services.browser.public_http import PublicHTTPTransport
@@ -200,11 +192,14 @@ async def fetch_public_text(url: str, *, timeout: float = 15.0) -> tuple[int, st
             else:
                 raise ValidationError("Only HTTP/HTTPS URLs are allowed")
             target = scheme_prefix + ip_host
+            extensions: dict[str, object] = {
+                "validated_public_ips": [str(item) for item in addresses],
+                "public_fetch_path": parsed.path or "/",
+            }
+            if parsed.query:
+                extensions["public_fetch_query"] = parsed.query
             if parsed.port is not None:
-                port_text = str(parsed.port)
-                target = target + ":" + port_text
-            suffix = _encoded_suffix(parsed)
-            target = target + suffix
+                extensions["public_fetch_port"] = parsed.port
             response = await client.get(
                 target,
                 headers={
@@ -212,9 +207,7 @@ async def fetch_public_text(url: str, *, timeout: float = 15.0) -> tuple[int, st
                         parsed.hostname, parsed.port, parsed.scheme
                     )
                 },
-                extensions={
-                    "validated_public_ips": [str(item) for item in addresses],
-                },
+                extensions=extensions,
             )
             if not response.is_redirect:
                 return response.status_code, response.text
