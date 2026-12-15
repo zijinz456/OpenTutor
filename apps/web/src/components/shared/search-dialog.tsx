@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Search, X, FileText, ArrowRight } from "lucide-react";
-import { useCourseStore } from "@/store/course";
+import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
 import type { ContentNode } from "@/lib/api";
 
@@ -31,7 +31,9 @@ export function SearchDialog({ open, onClose, courseId }: SearchDialogProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
-  const contentTree = useCourseStore((s) => s.contentTree);
+  const contentTree = useCourseStore((s) =>
+    courseId ? (s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE) : s.contentTree,
+  );
   const courses = useCourseStore((s) => s.courses);
   const handleClose = useCallback(() => {
     setQuery("");

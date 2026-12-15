@@ -44,6 +44,7 @@ vi.mock("@/store/course", () => ({
   useCourseStore: (selector: (s: Record<string, unknown>) => unknown) =>
     selector({
       contentTree: MOCK_TREE,
+      contentTrees: { "course-1": MOCK_TREE },
       courses: [{ id: "course-1" }],
     }),
 }));

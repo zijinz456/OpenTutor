@@ -203,6 +203,22 @@ export function useInitPrompt(courseId: string, setChatOpen: (v: boolean) => voi
   }, [courseId, setChatOpen]);
 }
 
+function writeGreetingIfEmpty(
+  courseId: string,
+  message: { id: string; role: "assistant"; content: string; timestamp: Date },
+) {
+  useChatStore.setState((s) => {
+    const existing = s.messagesByCourse[courseId] ?? [];
+    if (existing.length > 0) return s;
+    if ((s.sessionsByCourse[courseId]?.length ?? 0) > 0) return s;
+    const messages = [message];
+    return {
+      messagesByCourse: { ...s.messagesByCourse, [courseId]: messages },
+      messages: s.activeCourseId === courseId ? messages : s.messages,
+    };
+  });
+}
+
 export function useGreeting(
   courseId: string,
   course: unknown | null,
@@ -213,65 +229,65 @@ export function useGreeting(
     const greetingKey = `greeting_shown_${courseId}`;
     if (sessionStorage.getItem(greetingKey) === "true") return;
 
-    const chatState = useChatStore.getState();
-    const existing = chatState.messagesByCourse[courseId];
-    if (existing && existing.length > 0) return;
-
-    sessionStorage.setItem(greetingKey, "true");
     let cancelled = false;
+    let started = false;
 
-    import("@/lib/api").then(({ getChatGreeting }) => {
-      if (cancelled) return;
-      getChatGreeting(courseId)
-        .then((result) => {
-          if (cancelled) return;
-          const store = useChatStore.getState();
-          const msgs = store.messagesByCourse[courseId] || [];
-          if (msgs.length === 0) {
-            const greetingMsg = {
+    const startGreeting = () => {
+      if (cancelled || started) return;
+      if (sessionStorage.getItem(greetingKey) === "true") return;
+      const state = useChatStore.getState();
+      if (!state.sessionsResolvedByCourse[courseId]) return;
+      const sessions = state.sessionsByCourse[courseId] ?? [];
+      if (sessions.length > 0) {
+        sessionStorage.setItem(greetingKey, "true");
+        return;
+      }
+      started = true;
+      sessionStorage.setItem(greetingKey, "true");
+
+      void import("@/lib/api").then(({ getChatGreeting }) => {
+        if (cancelled) return;
+        getChatGreeting(courseId)
+          .then((result) => {
+            if (cancelled) return;
+            writeGreetingIfEmpty(courseId, {
               id: `greeting-${courseId}`,
-              role: "assistant" as const,
+              role: "assistant",
               content: result.greeting,
               timestamp: new Date(),
-            };
-            useChatStore.setState((s) => ({
-              messagesByCourse: { ...s.messagesByCourse, [courseId]: [greetingMsg] },
-              messages: s.activeCourseId === courseId ? [greetingMsg] : s.messages,
-            }));
-          }
-          if (result.suggested_actions?.length) {
-            for (const action of result.suggested_actions) {
-              if (VALID_CHAT_ACTION_TYPES.includes(action.action as ChatAction["action"])) {
-                handleAction({
-                  action: action.action as ChatAction["action"],
-                  value: action.value,
-                  extra: action.extra,
-                });
+            });
+            if (result.suggested_actions?.length) {
+              for (const action of result.suggested_actions) {
+                if (VALID_CHAT_ACTION_TYPES.includes(action.action as ChatAction["action"])) {
+                  handleAction({
+                    action: action.action as ChatAction["action"],
+                    value: action.value,
+                    extra: action.extra,
+                  });
+                }
               }
             }
-          }
-        })
-        .catch(() => {
-          if (cancelled) return;
-          const welcome = (course as { metadata?: Record<string, unknown> }).metadata
-            ?.welcome_message as string | undefined;
-          if (!welcome) return;
-          const store = useChatStore.getState();
-          const msgs = store.messagesByCourse[courseId] || [];
-          if (msgs.length === 0) {
-            const welcomeMsg = {
+          })
+          .catch(() => {
+            if (cancelled) return;
+            const welcome = (course as { metadata?: Record<string, unknown> }).metadata
+              ?.welcome_message as string | undefined;
+            if (!welcome) return;
+            writeGreetingIfEmpty(courseId, {
               id: `welcome-${courseId}`,
-              role: "assistant" as const,
+              role: "assistant",
               content: welcome,
               timestamp: new Date(),
-            };
-            useChatStore.setState((s) => ({
-              messagesByCourse: { ...s.messagesByCourse, [courseId]: [welcomeMsg] },
-              messages: s.activeCourseId === courseId ? [welcomeMsg] : s.messages,
-            }));
-          }
-        });
-    });
-    return () => { cancelled = true; };
+            });
+          });
+      });
+    };
+
+    const unsubscribe = useChatStore.subscribe(startGreeting);
+    startGreeting();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [course, courseId, handleAction]);
 }

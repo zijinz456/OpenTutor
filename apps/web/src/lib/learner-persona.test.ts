@@ -89,5 +89,18 @@ describe("learner-persona", () => {
       const result = formatStudyWindow({ dayOfWeek: 0, hour: 0 });
       expect(result).toContain("12AM");
     });
+
+    it("uses the hyphenated locale key for Chinese day names", () => {
+      localStorage.setItem("opentutor-locale", "zh");
+      const result = formatStudyWindow({ dayOfWeek: 1, hour: 14 });
+      expect(result.startsWith("周")).toBe(true);
+      expect(result).toContain("2PM");
+    });
+
+    it("ignores the underscore locale key", () => {
+      localStorage.setItem("opentutor_locale", "zh");
+      const result = formatStudyWindow({ dayOfWeek: 1, hour: 14 });
+      expect(result).toContain("Mon");
+    });
   });
 });

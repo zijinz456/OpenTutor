@@ -350,12 +350,17 @@ async def test_chat_session_history_persists_and_restores(client, monkeypatch):
         assert resp.status_code == 200
         body = (await resp.aread()).decode()
         assert "Tutor answer" in body
+        session_at = body.find("event: session")
+        answer_at = body.find("Tutor answer")
+        assert session_at != -1
+        assert session_at < answer_at
 
     sessions_resp = await client.get(f"/api/chat/courses/{course_id}/sessions")
     assert sessions_resp.status_code == 200
     sessions = sessions_resp.json()
     assert len(sessions) == 1
     session_id = sessions[0]["id"]
+    assert session_id in body[session_at:answer_at]
     assert sessions[0]["message_count"] == 2
 
     messages_resp = await client.get(f"/api/chat/sessions/{session_id}/messages")

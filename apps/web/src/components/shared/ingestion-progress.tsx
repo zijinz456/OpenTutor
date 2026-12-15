@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useCallback, useState } from "react";
 import { Loader2, AlertCircle, AlertTriangle, X, ExternalLink } from "lucide-react";
-import { useCourseStore } from "@/store/course";
+import { EMPTY_INGESTION_JOBS, useCourseStore } from "@/store/course";
 import type { IngestionJobSummary } from "@/lib/api";
 
 interface IngestionProgressProps {
@@ -33,7 +33,7 @@ function extractCanvasDomain(errorMessage: string): string | null {
 }
 
 export function IngestionProgress({ courseId, onIngestionComplete }: IngestionProgressProps) {
-  const ingestionJobs = useCourseStore((s) => s.ingestionJobs);
+  const ingestionJobs = useCourseStore((s) => s.ingestionJobsByCourse[courseId] ?? EMPTY_INGESTION_JOBS);
   const fetchIngestionJobs = useCourseStore((s) => s.fetchIngestionJobs);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);

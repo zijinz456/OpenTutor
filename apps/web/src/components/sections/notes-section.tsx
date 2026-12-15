@@ -5,7 +5,7 @@ import { BlockSkeleton } from "@/components/shared/block-skeleton";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { useCourseStore } from "@/store/course";
+import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useT } from "@/lib/i18n-context";
 import {
@@ -84,7 +84,7 @@ export function NotesSection({
   aiActionsEnabled = true,
 }: NotesSectionProps) {
   const t = useT();
-  const contentTree = useCourseStore((s) => s.contentTree);
+  const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
   const [treeLoading, setTreeLoading] = useState(contentTree.length === 0);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [treeRetryTick, setTreeRetryTick] = useState(0);
@@ -131,7 +131,7 @@ export function NotesSection({
     setTreeError(null);
     void fetchContentTree(courseId).then((message) => {
       if (cancelled) return;
-      const loaded = useCourseStore.getState().contentTree.length > 0;
+      const loaded = (useCourseStore.getState().contentTrees[courseId]?.length ?? 0) > 0;
       if (!loaded && message) setTreeError(message);
     }).finally(() => {
       if (!cancelled) setTreeLoading(false);

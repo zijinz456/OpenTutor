@@ -58,20 +58,17 @@ test.describe.serial("Activity task controls", () => {
     await reloadTasksView(page);
     await expect(page.getByText("Needs Approval (1)")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText("Browser approval task")).toBeVisible({ timeout: 15_000 });
-    await page.getByRole("button", { name: "Approve" }).click();
+    const approveButton = page.getByRole("button", { name: "Approve", exact: true });
+    await expect(approveButton).toBeVisible();
+    await expect(approveButton).toBeEnabled();
+    await approveButton.click();
+    await expect(approveButton).toBeHidden({ timeout: 15_000 });
 
-    // The browser-side approve POST may fail due to Next.js 307 redirect + CORS.
-    // Wait briefly, then fall back to direct API approval if status hasn't changed.
-    await page.waitForTimeout(3_000);
     const checkStatus = async () => {
       const taskResp = await request.get(`${apiBaseUrl}/tasks/?course_id=${courseId}`);
       const tasks = (await taskResp.json()) as Array<{ id: string; status: string }>;
       return tasks.find((task) => task.id === approvalTask.id)?.status ?? "";
     };
-    if ((await checkStatus()) === "pending_approval") {
-      // Browser approval didn't reach the backend — approve directly via API
-      await request.post(`${apiBaseUrl}/tasks/${approvalTask.id}/approve`);
-    }
     await expect.poll(checkStatus, { timeout: 15_000 }).not.toBe("pending_approval");
 
     await reloadTasksView(page);
