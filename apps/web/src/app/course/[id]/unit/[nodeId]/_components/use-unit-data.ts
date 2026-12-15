@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { useCourseStore } from "@/store/course";
+import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useChatStore } from "@/store/chat";
 import { useWorkspaceStore } from "@/store/workspace";
 import {
@@ -24,7 +24,9 @@ import {
 } from "./unit-utils";
 
 export function useUnitData(courseId: string, nodeId: string) {
-  const { courses, fetchCourses, activeCourse, setActiveCourse, contentTree, fetchContentTree } = useCourseStore();
+  const { courses, fetchCourses, activeCourse, setActiveCourse, fetchContentTree } = useCourseStore();
+  const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
+  const contentTreeLoaded = useCourseStore((s) => Object.prototype.hasOwnProperty.call(s.contentTrees, courseId));
   const setSelectedNodeId = useWorkspaceStore((s) => s.setSelectedNodeId);
   const [health, setHealth] = useState<HealthStatus | null>(
     () => ttlCache.get<HealthStatus>("course:health") ?? null,
@@ -48,8 +50,8 @@ export function useUnitData(courseId: string, nodeId: string) {
   }, [courseId, courses, setActiveCourse]);
 
   useEffect(() => {
-    if (contentTree.length === 0) void fetchContentTree(courseId);
-  }, [courseId, contentTree.length, fetchContentTree]);
+    if (!contentTreeLoaded) void fetchContentTree(courseId);
+  }, [courseId, contentTreeLoaded, fetchContentTree]);
 
   useEffect(() => {
     setSelectedNodeId(nodeId);

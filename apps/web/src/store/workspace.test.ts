@@ -140,5 +140,20 @@ describe("useWorkspaceStore", () => {
       const undone = useWorkspaceStore.getState().undoLayout();
       expect(undone).toBe(false);
     });
+
+    it("clears undo history when a layout is loaded", () => {
+      useWorkspaceStore.getState().addBlock("quiz");
+      const blockId = useWorkspaceStore.getState().spaceLayout.blocks[0].id;
+      useWorkspaceStore.getState().removeBlock(blockId);
+      expect(useWorkspaceStore.getState().layoutHistory.length).toBeGreaterThan(0);
+      expect(useWorkspaceStore.getState().lastRemovedBlock).not.toBeNull();
+
+      useWorkspaceStore.getState().loadBlocks({ templateId: null, blocks: [], columns: 2 });
+
+      expect(useWorkspaceStore.getState().spaceLayout.blocks).toEqual([]);
+      expect(useWorkspaceStore.getState().layoutHistory).toEqual([]);
+      expect(useWorkspaceStore.getState().lastRemovedBlock).toBeNull();
+      expect(useWorkspaceStore.getState().undoLayout()).toBe(false);
+    });
   });
 });

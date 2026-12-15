@@ -271,7 +271,7 @@ export function createBlockSlice<TState extends BlockSystemState>(
     loadBlocks: (layout) => {
       const parsed = parseSpaceLayout(layout);
       if (parsed) {
-        set({ spaceLayout: parsed });
+        set({ spaceLayout: parsed, layoutHistory: [], lastRemovedBlock: null });
       }
     },
 

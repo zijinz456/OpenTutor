@@ -6,7 +6,8 @@ Scene-scoped prefs (course_scene/global_scene) use UserPreference.scene_type to 
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.preference import UserPreference
@@ -100,45 +101,41 @@ async def save_preference(
 ) -> UserPreference:
     """Save or update a preference at a specific scope level.
 
-    Uses SELECT ... FOR UPDATE to prevent race conditions when concurrent
-    requests try to save the same preference simultaneously.
+    SQLite ignores SELECT ... FOR UPDATE, so two concurrent saves could both
+    insert. The generated course_key/scene_key unique constraint collapses
+    NULL course and scene values, and ON CONFLICT updates the existing row.
     """
-    # Check for existing preference at same scope + dimension + course + scene
-    query = select(UserPreference).where(
-        UserPreference.user_id == user_id,
-        UserPreference.dimension == dimension,
-        UserPreference.scope == scope,
+    stmt = (
+        sqlite_insert(UserPreference)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            course_id=course_id,
+            scope=scope,
+            dimension=dimension,
+            value=value,
+            source=source,
+            confidence=confidence,
+            scene_type=scene,
+        )
+        .on_conflict_do_update(
+            index_elements=[
+                "user_id",
+                "dimension",
+                "scope",
+                "course_key",
+                "scene_key",
+            ],
+            set_={
+                "value": value,
+                "source": source,
+                "confidence": confidence,
+                "updated_at": func.now(),
+            },
+        )
+        .returning(UserPreference)
     )
-    if course_id:
-        query = query.where(UserPreference.course_id == course_id)
-    else:
-        query = query.where(UserPreference.course_id.is_(None))
-    if scene:
-        query = query.where(UserPreference.scene_type == scene)
-    else:
-        query = query.where(UserPreference.scene_type.is_(None))
-
-    # Use FOR UPDATE to prevent TOCTOU race condition
-    query = query.with_for_update()
-
-    result = await db.execute(query)
-    existing = result.scalar_one_or_none()
-
-    if existing:
-        existing.value = value
-        existing.source = source
-        existing.confidence = confidence
-        return existing
-
-    pref = UserPreference(
-        user_id=user_id,
-        course_id=course_id,
-        scope=scope,
-        dimension=dimension,
-        value=value,
-        source=source,
-        confidence=confidence,
-        scene_type=scene,
-    )
-    db.add(pref)
-    return pref
+    # A conflict updates the row already present in this session. Without
+    # populate_existing the identity map would keep the pre-update value.
+    result = await db.execute(stmt.execution_options(populate_existing=True))
+    return result.scalar_one()

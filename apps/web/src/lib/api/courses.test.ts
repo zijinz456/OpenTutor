@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { scrapeUrl, uploadFile } from "./courses";
+import { canvasBrowserLogin, scrapeUrl, uploadFile } from "./courses";
 
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
@@ -107,5 +107,27 @@ describe("courses API secure request behavior", () => {
     expect(xhr?.requestHeaders.authorization).toBe("Bearer token-abc");
     expect(xhr?.requestHeaders["x-csrf-token"]).toBe("csrf-abc");
     expect(xhr?.requestHeaders["Content-Type"]).toBeUndefined();
+  });
+
+  it("canvasBrowserLogin sends auth and csrf once with the long timeout", async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ status: "ok", message: "ready" }));
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
+
+    await canvasBrowserLogin("https://canvas.example.edu/courses/1");
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    const headers = new Headers(init.headers);
+    expect(url).toBe("/api/canvas/browser-login");
+    expect(init.method).toBe("POST");
+    expect(init.credentials).toBe("include");
+    expect(headers.get("Authorization")).toBe("Bearer token-abc");
+    expect(headers.get("X-CSRF-Token")).toBe("csrf-abc");
+    expect(JSON.parse(String(init.body))).toEqual({
+      canvas_url: "https://canvas.example.edu/courses/1",
+      timeout_seconds: 300,
+    });
+    expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 330_000);
+    timeoutSpy.mockRestore();
   });
 });

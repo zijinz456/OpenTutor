@@ -164,12 +164,29 @@ def _rebuild(connection, table):
         )
 
     quote = connection.dialect.identifier_preparer.quote
+    if table.name == "user_preferences" and "updated_at" in columns:
+        # Keep the newest row for each identity before the generated-column
+        # unique key is applied. SQLite UNIQUE treats NULLs as distinct, so
+        # the old FOR UPDATE path could already have stored duplicates.
+        connection.exec_driver_sql(
+            "DELETE FROM user_preferences WHERE rowid IN ("
+            "SELECT rowid FROM ("
+            "SELECT rowid, ROW_NUMBER() OVER ("
+            "PARTITION BY user_id, dimension, scope, "
+            "COALESCE(course_id, ''), COALESCE(scene_type, '') "
+            "ORDER BY updated_at DESC, rowid DESC) AS rn "
+            "FROM user_preferences) WHERE rn > 1)"
+        )
     has_rows = (
         connection.exec_driver_sql(f"SELECT 1 FROM {quote(table.name)} LIMIT 1").first()
         is not None
     )
     names, values = [], []
     for column in table.c:
+        if column.computed is not None:
+            # SQLite fills GENERATED ALWAYS columns. Copying a value into
+            # them is rejected, and a scalar default would collapse course ids.
+            continue
         if column.name in columns:
             names.append(quote(column.name))
             values.append(quote(column.name))
@@ -249,6 +266,50 @@ def _dedupe_learning_progress(connection):
     )
 
 
+_INGESTION_HASH_DEDUPE = sa.text(
+    """
+    UPDATE ingestion_jobs
+    SET content_hash = NULL
+    WHERE id IN (
+        SELECT id FROM (
+            SELECT id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY user_id, course_id, content_hash
+                       ORDER BY CASE
+                           WHEN status IN ('completed', 'embedding') THEN 0
+                           ELSE 1
+                       END,
+                       created_at ASC,
+                       id ASC
+                   ) AS rn
+            FROM ingestion_jobs
+            WHERE content_hash IS NOT NULL
+              AND course_id IS NOT NULL
+        ) ranked
+        WHERE rn > 1
+    )
+    """
+)
+
+
+def release_duplicate_ingestion_hashes(connection) -> None:
+    """Keep one hash per (user, course) before the unique constraint is applied.
+
+    Completed and embedding rows win over failed ones. Extra hashes are
+    cleared rather than deleting jobs, which other tables still reference.
+    NULL course_id and NULL content_hash are left alone: the unique constraint
+    treats those NULLs as distinct.
+    """
+    inspector = sa.inspect(connection)
+    if "ingestion_jobs" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("ingestion_jobs")}
+    needed = {"id", "user_id", "course_id", "content_hash", "status", "created_at"}
+    if not needed <= columns:
+        return
+    connection.execute(_INGESTION_HASH_DEDUPE)
+
+
 def upgrade_schema(connection):
     """Upgrade inside a caller-owned write transaction with FK checks disabled."""
     missing, rebuild, indexes = schema_changes(connection)
@@ -264,6 +325,9 @@ def upgrade_schema(connection):
     if "learning_progress" in rebuild:
         _dedupe_learning_progress(connection)
     Base.metadata.create_all(connection)
+    # Clear duplicate hashes before rebuilding ingestion_jobs onto the
+    # (user_id, course_id, content_hash) unique constraint.
+    release_duplicate_ingestion_hashes(connection)
     for name in rebuild:
         _rebuild(connection, Base.metadata.tables[name])
     for index in indexes:

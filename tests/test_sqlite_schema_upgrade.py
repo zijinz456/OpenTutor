@@ -2,6 +2,7 @@
 
 import sqlite3
 import uuid
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -238,6 +239,100 @@ async def test_newer_database_revision_is_not_downgraded(tmp_path):
         async with engine.connect() as conn:
             assert not (await conn.run_sync(inspect_database_migrations)).schema_ready
             assert await conn.run_sync(current_revision) == "sqlite_future"
+    finally:
+        await engine.dispose()
+
+
+def _schema_without_ingestion_hash_constraint():
+    metadata = sa.MetaData()
+    for table in Base.metadata.tables.values():
+        table.to_metadata(metadata)
+    ingestion = metadata.tables["ingestion_jobs"]
+    for constraint in list(ingestion.constraints):
+        if not isinstance(constraint, sa.UniqueConstraint):
+            continue
+        if "content_hash" in {column.name for column in constraint.columns}:
+            ingestion.constraints.remove(constraint)
+    for index in list(ingestion.indexes):
+        names = {column.name for column in index.columns}
+        if index.unique and {"user_id", "course_id", "content_hash"} <= names:
+            ingestion.indexes.remove(index)
+    return metadata
+
+
+@pytest.mark.asyncio
+async def test_duplicate_ingestion_hashes_collapse_before_unique_constraint(tmp_path):
+    """A pre-constraint database can store the same hash twice. Upgrade keeps one."""
+    path = tmp_path / "dupes.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    user_id, course_id = uuid.uuid4(), uuid.uuid4()
+    failed_id, completed_id = uuid.uuid4(), uuid.uuid4()
+    shared_hash = "abc123hash"
+    try:
+        metadata = _schema_without_ingestion_hash_constraint()
+        async with engine.begin() as conn:
+            await conn.run_sync(metadata.create_all)
+            await conn.execute(
+                metadata.tables["users"].insert(),
+                {"id": str(user_id), "name": "Learner", "is_active": True},
+            )
+            await conn.execute(
+                metadata.tables["courses"].insert(),
+                {"id": str(course_id), "user_id": str(user_id), "name": "Calculus"},
+            )
+            await conn.execute(
+                metadata.tables["ingestion_jobs"].insert(),
+                [
+                    {
+                        "id": str(failed_id),
+                        "user_id": str(user_id),
+                        "course_id": str(course_id),
+                        "source_type": "url",
+                        "content_hash": shared_hash,
+                        "course_preset": True,
+                        "status": "failed",
+                        "progress_percent": 20,
+                        "embedding_status": "failed",
+                        "nodes_created": 0,
+                        "dispatched": False,
+                        "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    },
+                    {
+                        "id": str(completed_id),
+                        "user_id": str(user_id),
+                        "course_id": str(course_id),
+                        "source_type": "url",
+                        "content_hash": shared_hash,
+                        "course_preset": True,
+                        "status": "completed",
+                        "progress_percent": 100,
+                        "embedding_status": "completed",
+                        "nodes_created": 1,
+                        "dispatched": True,
+                        "created_at": datetime(2026, 6, 1, tzinfo=timezone.utc),
+                    },
+                ],
+            )
+
+        backup = await upgrade_sqlite(engine)
+        assert backup
+        async with engine.connect() as conn:
+            rows = (
+                await conn.exec_driver_sql(
+                    "SELECT id, content_hash FROM ingestion_jobs ORDER BY created_at"
+                )
+            ).all()
+            assert rows == [(str(failed_id), None), (str(completed_id), shared_hash)]
+            uniques = await conn.run_sync(
+                lambda sync_conn: sa.inspect(sync_conn).get_unique_constraints(
+                    "ingestion_jobs"
+                )
+            )
+            assert any(
+                set(item["column_names"]) == {"user_id", "course_id", "content_hash"}
+                for item in uniques
+            )
+        assert await upgrade_sqlite(engine) is None
     finally:
         await engine.dispose()
 
