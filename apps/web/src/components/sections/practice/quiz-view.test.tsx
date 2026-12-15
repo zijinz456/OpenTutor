@@ -78,6 +78,7 @@ describe("QuizView", () => {
     const input = await screen.findByRole("textbox", { name: "quiz.text.ariaLabel" });
     const submit = screen.getByRole("button", { name: "quiz.text.submit" });
     expect(input.tagName).toBe(questionType === "fill_blank" ? "INPUT" : "TEXTAREA");
+    expect(submit).toHaveClass("max-sm:min-h-[44px]", "max-sm:min-w-[44px]");
     expect(submit).toBeDisabled();
     await user.type(input, "   ");
     expect(submit).toBeDisabled();
@@ -194,7 +195,9 @@ describe("QuizView", () => {
     render(<QuizView courseId="test" />);
     const blue = await screen.findByRole("checkbox", { name: /Blue/ });
     const red = screen.getByRole("checkbox", { name: /Red/ });
+    expect(red).toHaveClass("min-h-[44px]", "max-sm:min-w-[44px]");
     const submit = screen.getByRole("button", { name: "quiz.text.submit" });
+    expect(submit).toHaveClass("max-sm:min-h-[44px]", "max-sm:min-w-[44px]");
     expect(submit).toBeDisabled();
     await user.click(blue);
     await user.click(red);
