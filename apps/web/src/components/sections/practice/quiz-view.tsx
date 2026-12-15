@@ -253,7 +253,7 @@ export function QuizView({
     value: answeredMap[problem.id] ?? answerInput,
     onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setAnswerInput(event.target.value),
     disabled: !!result || submitting || !!answeredMap[problem.id],
-    "aria-label": t(isCoding ? "quiz.coding.ariaLabel" : "quiz.text.ariaLabel"),
+    "aria-label": t(isCoding ? "quiz.coding.ariaLabel" : isFillBlank ? "quiz.fillBlank.ariaLabel" : "quiz.text.ariaLabel"),
     "aria-describedby": "quiz-question-text",
     className: `w-full rounded-lg border border-border bg-muted/30 text-sm p-3 focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 ${isCoding ? "font-mono min-h-[140px] resize-y" : isFillBlank ? "" : "min-h-[100px] resize-y"}`,
   };
@@ -277,6 +277,7 @@ export function QuizView({
             variant="ghost"
             size="sm"
             className="text-xs h-6 px-2"
+            aria-label={t(extracting ? "quiz.generating" : "quiz.generate")}
             disabled={extracting || submitting}
             onClick={() => void handleExtract()}
           >

@@ -920,7 +920,9 @@
 
   "quiz.progressWarning": "答案已记录，但进度追踪可能不完整。",
   "quiz.ariaLabel": "测验题目",
-  "quiz.answerOptions": "答案选项",
+  "quiz.answerOptions": "选择一个答案",
+  "quiz.multiSelectOptions": "选择所有适用的答案",
+  "quiz.fillBlank.ariaLabel": "填写空白处的答案",
   "plan.ariaLabel": "学习计划",
   "plan.loadingLabel": "加载计划中",
 
