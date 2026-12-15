@@ -86,6 +86,12 @@ def test_markdown_tree_no_heading_fallback_keeps_parent_links():
     _assert_no_orphans(nodes)
 
 
+def test_log_filename_collapses_line_breaks():
+    from services.ingestion.pipeline import _log_filename
+
+    assert _log_filename("notes.pdf\r\nINFO forged") == "notes.pdf  INFO forged"
+
+
 def test_detect_mime_type_fallback_on_detector_errors():
     class _BadFiletype:
         @staticmethod

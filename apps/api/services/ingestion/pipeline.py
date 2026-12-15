@@ -125,6 +125,11 @@ def _snapshot_job_int(job: IngestionJob, field: str, default: int = 0) -> int:
 _SUCCESSFUL_INGEST_STATUSES = ("completed", "embedding")
 
 
+def _log_filename(filename: str) -> str:
+    """Keep a user-supplied filename on a single log line."""
+    return filename.replace("\r", " ").replace("\n", " ")
+
+
 def _hash_bytes(data: bytes) -> str:
     """Content fingerprint. xxhash is preferred; SHA-256 fits the same column."""
     try:
@@ -247,7 +252,7 @@ async def run_ingestion_pipeline(
         if duplicate is not None:
             logger.info(
                 "Duplicate detected: %s (hash: %s)",
-                filename,
+                _log_filename(filename),
                 content_hash[:12],
             )
             return duplicate
@@ -448,7 +453,7 @@ async def run_ingestion_pipeline(
             if duplicate is not None:
                 logger.info(
                     "Duplicate URL content detected: %s (hash: %s)",
-                    filename,
+                    _log_filename(filename),
                     text_hash[:12],
                 )
                 _attach_canvas_sidecars(
