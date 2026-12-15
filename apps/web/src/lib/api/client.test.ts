@@ -121,6 +121,40 @@ describe("request", () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
+  it("does not retry non-idempotent POST failures", async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ detail: "Server error" }, 500));
+
+    await expect(request("/tasks", { method: "POST", body: "{}" })).rejects.toThrow(ApiError);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops when the caller aborts and does not retry", async () => {
+    vi.useRealTimers();
+    const controller = new AbortController();
+    mockFetch.mockImplementation((_url: string, init?: RequestInit) => {
+      return new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) {
+          reject(new Error("missing abort signal"));
+          return;
+        }
+        if (signal.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        signal.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    });
+
+    const promise = request("/courses", { signal: controller.signal });
+    const assertion = expect(promise).rejects.toMatchObject({ name: "AbortError" });
+    controller.abort();
+    await assertion;
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("throws after exhausting retries", async () => {
     vi.useRealTimers(); // Use real timers; delays are mocked via short timeout
     // Create a version of request that will fail fast

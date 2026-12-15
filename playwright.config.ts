@@ -8,7 +8,8 @@ const apiBaseUrl = process.env.PLAYWRIGHT_API_URL || `http://127.0.0.1:${backend
 const pythonBin = process.env.PYTHON_BIN || "../../.venv/bin/python";
 const llmRequired = process.env.LLM_REQUIRED || "0";
 const localEnvFile = process.env.LOCAL_ENV_FILE || "/tmp/opentutor_playwright.env";
-const playwrightWorkers = Number(process.env.PLAYWRIGHT_WORKERS || (useExistingServer ? "1" : "2"));
+// The Playwright web server uses one SQLite file. Parallel workers deadlock it.
+const playwrightWorkers = Number(process.env.PLAYWRIGHT_WORKERS || "1");
 const bootstrapLlmFromEnv = process.env.BOOTSTRAP_LLM_FROM_ENV === "1";
 const backendLlmEnv = bootstrapLlmFromEnv
   ? 'OPENAI_API_KEY="${OPENAI_API_KEY:-}" ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-}" OPENROUTER_API_KEY="${OPENROUTER_API_KEY:-}" GEMINI_API_KEY="${GEMINI_API_KEY:-}" GROQ_API_KEY="${GROQ_API_KEY:-}"'

@@ -303,13 +303,11 @@ export async function canvasBrowserLogin(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 330_000);
   try {
-    const res = await fetch(`${API_BASE}/canvas/browser-login`, {
+    const res = await fetch(`${API_BASE}/canvas/browser-login`, buildSecureRequestInit({
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ canvas_url: canvasUrl, timeout_seconds: 300 }),
       signal: controller.signal,
-      credentials: "include",
-    });
+    }));
     if (!res.ok) {
       const body = await res.json().catch(() => ({})) as { message?: string; detail?: string };
       throw new Error(body.message ?? body.detail ?? "Login failed");

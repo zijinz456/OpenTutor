@@ -1,4 +1,4 @@
-import { API_BASE, request } from "./client";
+import { API_BASE, buildSecureRequestInit, request } from "./client";
 
 import type { NullableDateTime } from "./client";
 
@@ -105,12 +105,10 @@ export async function scrapeNow(sourceId: string): Promise<{ status: string; con
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 120_000);
   try {
-    const res = await fetch(`${API_BASE}/scrape/sources/${sourceId}/scrape-now`, {
+    const res = await fetch(`${API_BASE}/scrape/sources/${sourceId}/scrape-now`, buildSecureRequestInit({
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      credentials: "include",
-    });
+    }));
     if (!res.ok) {
       const body = await res.json().catch(() => ({})) as { message?: string; detail?: string };
       throw new Error(body.message ?? body.detail ?? `Scrape failed (${res.status})`);
