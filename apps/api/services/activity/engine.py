@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from config import settings
 from services.activity.redis_notify import (
     close_redis as _close_redis_notify,
@@ -87,6 +89,22 @@ from services.activity.engine_queries import (  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
+# redis-py errors are not stdlib OSError/ConnectionError. The package is
+# optional because the activity engine still runs on database polling alone.
+try:
+    from redis.exceptions import RedisError as _RedisError  # noqa: E402
+except ImportError:  # pragma: no cover - redis is an optional dependency
+    _RedisError = None
+
+_WAIT_ERRORS: tuple[type[BaseException], ...] = (
+    ConnectionError,
+    TimeoutError,
+    OSError,
+    RuntimeError,
+)
+if _RedisError is not None:
+    _WAIT_ERRORS = (*_WAIT_ERRORS, _RedisError)
+
 # ── Constants ─────────────────────────────────────────────────────
 POLL_INTERVAL_SECONDS = 1.0
 IDLE_INTERVAL_SECONDS = 2.0
@@ -140,7 +158,7 @@ async def _wait_with_redis_or_stop(timeout: float) -> bool:
     for task in done:
         try:
             return task.result()
-        except Exception as e:
+        except _WAIT_ERRORS as e:
             logger.debug("Redis/stop wait task raised: %s", e)
             return False
     return False
@@ -159,7 +177,7 @@ async def _run_loop() -> None:
         try:
             # Claim up to max_concurrency tasks in one batch.
             ids = await _claim_pending_tasks(max_concurrency)
-        except Exception as e:
+        except SQLAlchemyError as e:
             logger.exception("Activity engine: failed to claim tasks: %s", e)
             ids = []
 

@@ -48,6 +48,7 @@ export function QuizView({
   const [submitting, setSubmitting] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [extractStatus, setExtractStatus] = useState<string | null>(null);
+  const [generateError, setGenerateError] = useState<string | null>(null);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   const [answerInput, setAnswerInput] = useState<string>("");
@@ -108,6 +109,7 @@ export function QuizView({
   const handleExtract = async () => {
     setExtracting(true);
     setExtractStatus(null);
+    setGenerateError(null);
     try {
       const layoutMode = useWorkspaceStore.getState().spaceLayout.mode ?? undefined;
       const mode = modeHint ?? layoutMode;
@@ -122,8 +124,8 @@ export function QuizView({
       setExtractStatus(status);
       await fetchData();
     } catch (error) {
-      const message = (error as Error).message;
-      setExtractStatus(`${t("quiz.extract.failed")} ${message}`);
+      const message = error instanceof Error ? error.message : "";
+      setGenerateError(message);
     } finally {
       setExtracting(false);
     }
@@ -227,6 +229,12 @@ export function QuizView({
         <Button className="mt-3" size="sm" onClick={() => void handleExtract()} disabled={!aiActionsEnabled || extracting}>
           {extracting ? `${t("quiz.generating")}...` : t("quiz.generate")}
         </Button>
+        {generateError !== null ? (
+          <div role="alert" data-testid="quiz-generate-error" className="mt-3 max-w-xs">
+            <p className="text-xs text-destructive">{t("quiz.generateFailed")}</p>
+            {generateError ? <p className="mt-1 text-xs text-muted-foreground">{generateError}</p> : null}
+          </div>
+        ) : null}
         {extractStatus ? (
           <p role="status" aria-live="polite" className="mt-3 text-xs text-muted-foreground" data-testid="quiz-extract-status">
             {extractStatus}
@@ -287,6 +295,12 @@ export function QuizView({
       </div>
 
       <div className="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-4">
+        {generateError !== null ? (
+          <div role="alert" data-testid="quiz-generate-error" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
+            <p className="text-xs text-destructive">{t("quiz.generateFailed")}</p>
+            {generateError ? <p className="mt-1 text-xs text-muted-foreground">{generateError}</p> : null}
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-center gap-1.5">
           {difficultyHint ? (
             <Badge variant="outline" className="text-[10px]">

@@ -60,6 +60,8 @@ def _mock_playwright(monkeypatch):
 
     async_api = types.ModuleType("playwright.async_api")
     async_api.async_playwright = lambda: _CM()
+    async_api.Error = type("Error", (Exception,), {})
+    async_api.TimeoutError = type("TimeoutError", (async_api.Error,), {})
     playwright_pkg = types.ModuleType("playwright")
     playwright_pkg.async_api = async_api
     monkeypatch.setitem(sys.modules, "playwright", playwright_pkg)

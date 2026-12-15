@@ -12,6 +12,8 @@ import json
 import logging
 import uuid
 
+import httpx
+import openai
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.llm.router import get_llm_client
@@ -53,7 +55,16 @@ async def generate_query_variants(
         variants = json.loads(result)
         if isinstance(variants, list):
             return [str(v) for v in variants[:n]]
-    except (json.JSONDecodeError, ConnectionError, TimeoutError, ValueError, RuntimeError, Exception) as e:
+    except (
+        json.JSONDecodeError,
+        ConnectionError,
+        TimeoutError,
+        ValueError,
+        RuntimeError,
+        OSError,
+        openai.APIError,
+        httpx.HTTPError,
+    ) as e:
         logger.warning("Query variant generation failed: %s", e, exc_info=True)
 
     return []

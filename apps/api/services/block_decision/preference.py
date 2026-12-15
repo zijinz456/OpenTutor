@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -61,8 +62,8 @@ async def record_block_event(
         )
         db.add(signal)
         await db.flush()
-    except Exception as e:
-        logger.warning("Failed to record block event: %s", e)
+    except SQLAlchemyError:
+        logger.warning("Failed to record block event", exc_info=True)
 
 
 # Onboarding preference dimension -> block types they boost
@@ -94,8 +95,8 @@ async def _load_onboarding_boosts(
             )
         )
         prefs = result.scalars().all()
-    except Exception as e:
-        logger.warning("Failed to load onboarding preferences: %s", e)
+    except SQLAlchemyError:
+        logger.warning("Failed to load onboarding preferences", exc_info=True)
         return {}
 
     boosts: dict[str, float] = {}
@@ -137,8 +138,8 @@ async def compute_block_preferences(
             .limit(SIGNAL_QUERY_LIMIT)
         )
         signals = result.scalars().all()
-    except Exception as e:
-        logger.warning("Failed to query block preferences: %s", e)
+    except SQLAlchemyError:
+        logger.warning("Failed to query block preferences", exc_info=True)
         signals = []
 
     now = datetime.now(timezone.utc)

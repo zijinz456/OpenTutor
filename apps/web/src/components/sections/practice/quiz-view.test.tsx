@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { listProblems, submitAnswer, type QuizProblem, type AnswerResult } from "@/lib/api";
+import { extractQuiz, listProblems, submitAnswer, type QuizProblem, type AnswerResult } from "@/lib/api";
 import { useQuizPersistence } from "./use-quiz-persistence";
 import { QuizView } from "./quiz-view";
 import { toast } from "sonner";
@@ -365,6 +365,30 @@ describe("QuizView", () => {
     render(<QuizView courseId="test" />);
     await waitFor(() => screen.getByText("What color is the sky?"));
     expect(screen.getByText("Atmosphere")).toBeInTheDocument();
+  });
+
+  it("shows a distinct error when quiz generation fails", async () => {
+    vi.mocked(listProblems).mockResolvedValueOnce([]);
+    vi.mocked(extractQuiz).mockRejectedValueOnce(new Error("model offline"));
+
+    render(<QuizView courseId="test" />);
+    fireEvent.click(await screen.findByRole("button", { name: "quiz.generate" }));
+
+    const alert = await screen.findByTestId("quiz-generate-error");
+    expect(alert).toHaveTextContent("quiz.generateFailed");
+    expect(alert).toHaveTextContent("model offline");
+    expect(screen.queryByText(/quiz\.extract\.failed/)).not.toBeInTheDocument();
+    expect(screen.getByText("quiz.empty")).toBeInTheDocument();
+  });
+
+  it("shows quiz generation failure without replacing loaded questions", async () => {
+    vi.mocked(extractQuiz).mockRejectedValueOnce(new Error("model offline"));
+    render(<QuizView courseId="test" />);
+    await screen.findByText("What color is the sky?");
+    fireEvent.click(screen.getByRole("button", { name: "quiz.generate" }));
+
+    expect(await screen.findByTestId("quiz-generate-error")).toHaveTextContent("quiz.generateFailed");
+    expect(screen.getByText("What color is the sky?")).toBeInTheDocument();
   });
 
   it("shows error state with retry when loading fails", async () => {

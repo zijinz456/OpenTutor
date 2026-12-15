@@ -116,8 +116,9 @@ async def _execute_command(
 
         try:
             node = await db.get(CourseContentTree, _uuid.UUID(node_id))
-        except (ValueError, Exception):
-            raise ValueError(f"Invalid node_id: {node_id!r}")
+        except ValueError as exc:
+            logger.warning("Rejected focus_topic node_id", exc_info=True)
+            raise ValueError(f"Invalid node_id: {node_id!r}") from exc
         if not node or node.course_id != ctx.course_id:
             raise ValueError(f"Node {node_id} not found in current course")
         ctx.actions.append({"action": "focus_topic", "value": node_id})

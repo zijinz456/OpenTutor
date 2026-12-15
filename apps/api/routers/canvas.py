@@ -62,7 +62,11 @@ async def canvas_login(
     credentials in AuthSession.login_actions.
     """
     try:
-        from playwright.async_api import async_playwright
+        from playwright.async_api import (
+            Error as PlaywrightError,
+            TimeoutError as PlaywrightTimeoutError,
+            async_playwright,
+        )
     except ImportError as exc:
         raise ExternalServiceError(service="Canvas", message="Playwright is required for Canvas login but is not installed. Install with: pip install playwright && playwright install chromium") from exc
     from routers.scrape import _default_session_name
@@ -83,19 +87,12 @@ async def canvas_login(
                 _canvas_actions(body.username, body.password),
             )
             await browser.close()
-    except (OSError, RuntimeError, ConnectionError, TimeoutError) as exc:
+    except (OSError, RuntimeError, ConnectionError, TimeoutError, PlaywrightError, PlaywrightTimeoutError) as exc:
+        logger.warning("Canvas login failed", exc_info=True)
         raise ExternalServiceError(
             service="Canvas",
             message=f"Browser automation failed: {exc}",
         ) from exc
-    except Exception as exc:
-        # Catch Playwright-specific errors (TimeoutError, Error, etc.)
-        if "playwright" in type(exc).__module__:
-            raise ExternalServiceError(
-                service="Canvas",
-                message=f"Browser automation failed: {exc}",
-            ) from exc
-        raise
 
     if not success:
         raise PermissionDeniedError("Canvas login failed")
@@ -148,7 +145,11 @@ async def canvas_browser_login(
     import asyncio
 
     try:
-        from playwright.async_api import async_playwright
+        from playwright.async_api import (
+            Error as PlaywrightError,
+            TimeoutError as PlaywrightTimeoutError,
+            async_playwright,
+        )
     except ImportError as exc:
         raise ExternalServiceError(service="Canvas", message="Playwright is required for browser login but is not installed. Install with: pip install playwright && playwright install chromium") from exc
     from routers.scrape import _default_session_name
@@ -168,7 +169,8 @@ async def canvas_browser_login(
             try:
                 try:
                     await page.goto(canvas_url, wait_until="domcontentloaded", timeout=30000)
-                except Exception as nav_exc:
+                except (PlaywrightError, PlaywrightTimeoutError) as nav_exc:
+                    logger.warning("Canvas navigation failed", exc_info=True)
                     raise ExternalServiceError(
                         service="Canvas",
                         message=f"Failed to navigate to Canvas URL: {nav_exc}",
@@ -265,7 +267,8 @@ async def canvas_browser_login(
         raise
     except PermissionDeniedError:
         raise
-    except Exception as exc:
+    except (OSError, RuntimeError, ConnectionError, TimeoutError, PlaywrightError, PlaywrightTimeoutError) as exc:
+        logger.warning("Canvas browser login failed", exc_info=True)
         raise ExternalServiceError(
             service="Canvas",
             message=f"Browser automation failed: {exc}",

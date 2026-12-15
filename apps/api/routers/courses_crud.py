@@ -1,5 +1,6 @@
 """Course CRUD endpoints: list, create, get, update, delete, content tree."""
 
+import json
 import logging
 import uuid
 
@@ -245,7 +246,10 @@ async def update_layout(
     """Update the workspace layout configuration stored in course metadata."""
     try:
         body = await request.json()
-    except Exception:
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # Invalid JSON is an empty layout. Anything else (disconnects, bugs)
+        # must surface instead of being saved as a blank workspace.
+        logger.warning("Invalid workspace layout JSON", exc_info=True)
         body = {}
     if not isinstance(body, dict):
         body = {}
