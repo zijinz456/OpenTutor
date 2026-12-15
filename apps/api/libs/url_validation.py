@@ -3,7 +3,7 @@
 import asyncio
 import ipaddress
 import socket
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 
@@ -91,13 +91,88 @@ def _reject_url_text(url: str) -> None:
         raise ValidationError("Invalid URL")
 
 
+_IpAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+
+def _is_public_ip(address: _IpAddress) -> bool:
+    if (
+        address.is_multicast
+        or address.is_reserved
+        or address.is_link_local
+        or address.is_unspecified
+        or not address.is_global
+    ):
+        return False
+    return True
+
+
+def _ip_host(address: _IpAddress) -> str:
+    if address.version == 6:
+        return "[" + address.compressed + "]"
+    return str(address)
+
+
+async def _pinned_public_ips(hostname: str) -> list[_IpAddress]:
+    """Resolve ``hostname`` and return only freshly checked public addresses.
+
+    The address text comes from ``getaddrinfo``, not from the caller-supplied
+    URL, so the request target can be built without copying that URL through.
+    """
+    try:
+        resolved = await asyncio.get_running_loop().getaddrinfo(
+            hostname,
+            None,
+            type=socket.SOCK_STREAM,
+            proto=socket.IPPROTO_TCP,
+        )
+    except socket.gaierror as exc:
+        raise httpx.ConnectError("Public destination DNS failed") from exc
+    addresses: list[_IpAddress] = []
+    for entry in resolved:
+        try:
+            addresses.append(ipaddress.ip_address(entry[4][0]))
+        except ValueError as exc:
+            raise httpx.ConnectError("Public destination DNS failed") from exc
+    if not addresses or any(not _is_public_ip(item) for item in addresses):
+        raise httpx.ConnectError("Non-public destination blocked")
+    unique: list[_IpAddress] = []
+    for item in addresses:
+        if item not in unique:
+            unique.append(item)
+    return unique
+
+
+def _encoded_suffix(parsed) -> str:
+    path = quote(parsed.path or "/", safe="/%")
+    if not path.startswith("/"):
+        path = "/" + path
+    if not parsed.query:
+        return path
+    return path + "?" + quote(parsed.query, safe="&=%+")
+
+
+def _host_header(hostname: str, port: int | None, scheme: str) -> str:
+    try:
+        name = _ip_host(ipaddress.ip_address(hostname))
+    except ValueError:
+        try:
+            name = hostname.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ValidationError("Invalid URL") from exc
+    default_port = 443 if scheme == "https" else 80
+    if port and port != default_port:
+        return name + ":" + str(port)
+    return name
+
+
 async def fetch_public_text(url: str, *, timeout: float = 15.0) -> tuple[int, str]:
     """GET a public URL, checking and pinning every redirect hop.
 
-    DNS is resolved again inside ``PublicHTTPTransport`` and the socket is
-    connected to that address, so a name that flips to a private IP between
-    the preflight and the connect is refused. Environment proxies are ignored.
-    The body is read before the client closes.
+    Each request target is assembled from a checked scheme, an IP returned by
+    a fresh DNS lookup, and an encoded path. The original hostname is sent
+    only as the Host header (and TLS SNI). A name that flips to a private IP
+    on that lookup is refused before the socket connects. Environment proxies
+    are ignored. The body is read before the client closes.
     """
     from services.browser.public_http import PublicHTTPTransport
 
@@ -113,7 +188,34 @@ async def fetch_public_text(url: str, *, timeout: float = 15.0) -> tuple[int, st
             _reject_url_text(current)
             validate_url(current)
             await validate_url_dns(current)
-            response = await client.get(current)
+            parsed = urlparse(current)
+            if parsed.username or parsed.password or not parsed.hostname:
+                raise ValidationError("Invalid URL")
+            addresses = await _pinned_public_ips(parsed.hostname)
+            ip_host = _ip_host(addresses[0])
+            if parsed.scheme == "https":
+                scheme_prefix = "https://"
+            elif parsed.scheme == "http":
+                scheme_prefix = "http://"
+            else:
+                raise ValidationError("Only HTTP/HTTPS URLs are allowed")
+            target = scheme_prefix + ip_host
+            if parsed.port is not None:
+                port_text = str(parsed.port)
+                target = target + ":" + port_text
+            suffix = _encoded_suffix(parsed)
+            target = target + suffix
+            response = await client.get(
+                target,
+                headers={
+                    "Host": _host_header(
+                        parsed.hostname, parsed.port, parsed.scheme
+                    )
+                },
+                extensions={
+                    "validated_public_ips": [str(item) for item in addresses],
+                },
+            )
             if not response.is_redirect:
                 return response.status_code, response.text
             location = response.headers.get("location")

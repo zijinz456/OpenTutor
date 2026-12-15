@@ -12,6 +12,25 @@ import socket
 import httpx
 
 
+def _host_header_hostname(header: str) -> str:
+    if header.startswith("["):
+        end = header.find("]")
+        if end > 1:
+            return header[1:end]
+        return ""
+    return header.split(":", 1)[0]
+
+
+def _sni_hostname(request: httpx.Request) -> str:
+    """Keep TLS aimed at the original name when the URL host is a pinned IP."""
+    raw = request.url.raw_host.decode("ascii")
+    try:
+        ipaddress.ip_address(raw)
+    except ValueError:
+        return raw
+    return _host_header_hostname(request.headers.get("host", "")) or raw
+
+
 class PublicHTTPTransport(httpx.AsyncBaseTransport):
     """Prevent DNS rebinding between URL preflight and the actual connection.
 
@@ -60,6 +79,26 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
             raise httpx.ConnectError("Non-public destination blocked", request=request)
         return list(dict.fromkeys(str(address) for address in addresses))
 
+    def _pinned_addresses(self, request: httpx.Request) -> list[str]:
+        addresses: list[str] = []
+        for item in request.extensions.get("validated_public_ips") or ():
+            try:
+                address = ipaddress.ip_address(str(item))
+            except ValueError as exc:
+                raise httpx.ConnectError(
+                    "Non-public destination blocked", request=request
+                ) from exc
+            if not self._address_allowed(address):
+                raise httpx.ConnectError(
+                    "Non-public destination blocked", request=request
+                )
+            addresses.append(str(address))
+        if not addresses:
+            raise httpx.ConnectError(
+                "Non-public destination blocked", request=request
+            )
+        return list(dict.fromkeys(addresses))
+
     def _address_allowed(
         self, address: ipaddress.IPv4Address | ipaddress.IPv6Address
     ) -> bool:
@@ -79,13 +118,16 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
             raise httpx.ConnectError(
                 "Only public HTTP(S) destinations are allowed", request=request
             )
-        addresses = await self._resolve(request)
+        if request.extensions.get("validated_public_ips"):
+            addresses = self._pinned_addresses(request)
+        else:
+            addresses = await self._resolve(request)
         origin = (request.url.scheme, request.url.host, request.url.port)
         if origin not in self._transports:
             self._transports[origin] = httpx.AsyncHTTPTransport()
         for index, address in enumerate(addresses):
             extensions = dict(request.extensions)
-            extensions["sni_hostname"] = request.url.raw_host.decode("ascii")
+            extensions["sni_hostname"] = _sni_hostname(request)
             pinned = httpx.Request(
                 request.method,
                 request.url.copy_with(host=address),

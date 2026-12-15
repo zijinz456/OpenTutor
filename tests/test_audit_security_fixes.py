@@ -128,6 +128,9 @@ async def test_fetch_public_text_checks_every_hop_and_pins_dns(monkeypatch):
     calls = []
 
     async def network(request):
+        assert request.url.host == "8.8.8.8"
+        assert request.headers["host"] == "public.example"
+        assert request.extensions["sni_hostname"] == "public.example"
         calls.append(str(request.url.copy_with(host="public.example")))
         return httpx.Response(302, headers={"location": "http://127.0.0.1/secret"})
 
