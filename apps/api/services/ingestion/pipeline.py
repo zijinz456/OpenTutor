@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Mapping
 
 import sqlalchemy as sa
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.ingestion import IngestionJob
@@ -122,6 +122,99 @@ def _snapshot_job_int(job: IngestionJob, field: str, default: int = 0) -> int:
         return default
 
 
+_SUCCESSFUL_INGEST_STATUSES = ("completed", "embedding")
+
+
+def _log_filename(filename: str) -> str:
+    """Keep a user-supplied filename on a single log line."""
+    return filename.replace("\r", " ").replace("\n", " ")
+
+
+def _hash_bytes(data: bytes) -> str:
+    """Content fingerprint. xxhash is preferred; SHA-256 fits the same column."""
+    try:
+        import xxhash
+
+        return xxhash.xxh64(data).hexdigest()
+    except ImportError:
+        return hashlib.sha256(data).hexdigest()
+
+
+def _attach_canvas_sidecars(
+    job: IngestionJob,
+    file_urls: list[dict],
+    quiz_questions: list[dict],
+    assignments_data: list[dict],
+) -> None:
+    """Stash Canvas API payloads on the job object.
+
+    They are not columns. ``dispatch_content`` reads ``_canvas_assignments_data``
+    during the call, so the lists must be attached before dispatch or Canvas
+    due dates never reach the deadlines table. Callers also read the file and
+    quiz lists after the pipeline returns.
+    """
+    job._canvas_file_urls = list(file_urls or [])
+    job._canvas_quiz_questions = list(quiz_questions or [])
+    job._canvas_assignments_data = list(assignments_data or [])
+
+
+def _release_content_hash(job: IngestionJob) -> None:
+    """Drop the dedup key when an attempt does not finish successfully."""
+    job.content_hash = None
+
+
+async def _claim_content_hash(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    content_hash: str,
+    course_id: uuid.UUID | None,
+    exclude_job_id: uuid.UUID | None = None,
+) -> IngestionJob | None:
+    """Return a successful ingest of this content, or free a failed row's hash.
+
+    ``scalar_one_or_none`` without LIMIT raises MultipleResultsFound when more
+    than one row matches. Historical duplicates and NULL ``course_id`` (which
+    the unique constraint treats as distinct) can both do that. Prefer a
+    completed or embedding job. A failed row must not keep the hash: the
+    unique key is (user_id, course_id, content_hash) and a retry has to be
+    able to store it.
+    """
+    filters = [
+        IngestionJob.content_hash == content_hash,
+        IngestionJob.user_id == user_id,
+    ]
+    if course_id is not None:
+        filters.append(IngestionJob.course_id == course_id)
+    if exclude_job_id is not None:
+        filters.append(IngestionJob.id != exclude_job_id)
+
+    rank = case(
+        (IngestionJob.status.in_(_SUCCESSFUL_INGEST_STATUSES), 0),
+        else_=1,
+    )
+    existing = await db.execute(
+        select(IngestionJob)
+        .where(*filters)
+        .order_by(rank.asc(), IngestionJob.created_at.asc(), IngestionJob.id.asc())
+        .limit(1)
+    )
+    owner = existing.scalar_one_or_none()
+    if owner is None:
+        return None
+    if owner.status in _SUCCESSFUL_INGEST_STATUSES:
+        return owner
+    _release_content_hash(owner)
+    await db.flush()
+    return None
+
+
+async def _drop_redundant_job(db: AsyncSession, job: IngestionJob) -> None:
+    """Remove an in-progress job that duplicates content already ingested."""
+    await db.delete(job)
+    await db.commit()
+
+
 # ── Step 5 & 6: Full pipeline ──
 
 async def run_ingestion_pipeline(
@@ -145,29 +238,24 @@ async def run_ingestion_pipeline(
 
     Returns the IngestionJob with results.
     """
-    # Step 0: Content hash dedup (xxhash ~10x faster than SHA-256, ported from Crawl4AI)
+    # Step 0: Content hash dedup (xxhash, ported from Crawl4AI).
+    # URL jobs have no bytes yet; their hash is the extracted text, set after step 2.
     content_hash = None
     if file_bytes:
-        try:
-            import xxhash
-
-            content_hash = xxhash.xxh64(file_bytes).hexdigest()
-        except ImportError:
-            content_hash = hashlib.sha256(file_bytes).hexdigest()
-        # Check for duplicates
-        duplicate_filters = [
-            IngestionJob.content_hash == content_hash,
-            IngestionJob.user_id == user_id,
-            IngestionJob.status == "completed",
-        ]
-        if course_id:
-            duplicate_filters.append(IngestionJob.course_id == course_id)
-
-        existing = await db.execute(select(IngestionJob).where(*duplicate_filters))
-        dupe = existing.scalar_one_or_none()
-        if dupe:
-            logger.info(f"Duplicate detected: {filename} (hash: {content_hash[:12]})")
-            return dupe
+        content_hash = _hash_bytes(file_bytes)
+        duplicate = await _claim_content_hash(
+            db,
+            user_id=user_id,
+            content_hash=content_hash,
+            course_id=course_id,
+        )
+        if duplicate is not None:
+            logger.info(
+                "Duplicate detected: %s (hash: %s)",
+                _log_filename(filename),
+                content_hash[:12],
+            )
+            return duplicate
 
     # Create job
     job = IngestionJob(
@@ -261,6 +349,7 @@ async def run_ingestion_pipeline(
                                 logger.info("Marked auth session %s as invalid", session_name)
                         except (sa.exc.SQLAlchemyError, OSError) as e:
                             logger.debug("Failed to invalidate auth session: %s", e)
+                        _release_content_hash(job)
                         _set_job_phase(
                             job,
                             status="failed",
@@ -325,6 +414,7 @@ async def run_ingestion_pipeline(
         job.extracted_markdown = extracted
 
         if not extracted:
+            _release_content_hash(job)
             _set_job_phase(
                 job,
                 status="failed",
@@ -349,11 +439,45 @@ async def run_ingestion_pipeline(
             if matched_id:
                 job.course_id = matched_id
 
+        # URL sync compares this hash to previous ingests. File jobs already
+        # hashed their bytes; URL jobs only have the extracted text.
+        if job.source_type == "url" and not job.content_hash:
+            text_hash = _hash_bytes(extracted.encode("utf-8"))
+            duplicate = await _claim_content_hash(
+                db,
+                user_id=user_id,
+                content_hash=text_hash,
+                course_id=job.course_id,
+                exclude_job_id=job.id,
+            )
+            if duplicate is not None:
+                logger.info(
+                    "Duplicate URL content detected: %s (hash: %s)",
+                    _log_filename(filename),
+                    text_hash[:12],
+                )
+                _attach_canvas_sidecars(
+                    duplicate,
+                    canvas_file_urls,
+                    canvas_quiz_questions,
+                    canvas_assignments_data,
+                )
+                await _drop_redundant_job(db, job)
+                return duplicate
+            job.content_hash = text_hash
+
         # Step 5: Status update
         _set_job_phase(job, status="dispatching", progress_percent=70)
         await db.commit()
 
-        # Step 6: Dispatch to business tables
+        # Step 6: Dispatch to business tables.
+        # Canvas due dates are read from the job during this call.
+        _attach_canvas_sidecars(
+            job,
+            canvas_file_urls,
+            canvas_quiz_questions,
+            canvas_assignments_data,
+        )
         dispatch_result = await _dispatch_content(db, job)
         job.dispatched = True
         job.dispatched_to = dispatch_result
@@ -386,6 +510,7 @@ async def run_ingestion_pipeline(
             logger.debug("Rollback after ingestion failure also failed", exc_info=True)
         last_progress = _snapshot_job_int(job, "progress_percent", 0)
         last_nodes = _snapshot_job_int(job, "nodes_created", 0)
+        _release_content_hash(job)
         _set_job_phase(
             job,
             status="failed",
@@ -402,9 +527,11 @@ async def run_ingestion_pipeline(
             logger.exception("Failed to persist ingestion failure")
 
     await db.flush()
-    # Attach discovered Canvas file URLs and quiz questions for the caller to process
-    job._canvas_file_urls = canvas_file_urls if canvas_file_urls else []
-    job._canvas_quiz_questions = canvas_quiz_questions if canvas_quiz_questions else []
-    # Attach Canvas assignments data for deadline extraction in _dispatch_content
-    job._canvas_assignments_data = canvas_assignments_data if canvas_assignments_data else []
+    # Callers (upload, course sync) read these after the pipeline returns.
+    _attach_canvas_sidecars(
+        job,
+        canvas_file_urls,
+        canvas_quiz_questions,
+        canvas_assignments_data,
+    )
     return job
