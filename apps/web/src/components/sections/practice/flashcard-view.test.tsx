@@ -66,7 +66,7 @@ describe("FlashcardView", () => {
 
   it("renders loading state initially", async () => {
     render(<FlashcardView courseId="test-course" />);
-    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "block.loading" })).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });

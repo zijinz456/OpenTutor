@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { AiFeatureBlocked } from "@/components/shared/ai-feature-blocked";
-import { SkeletonCard } from "@/components/ui/skeleton";
+import { BlockSkeleton } from "@/components/shared/block-skeleton";
 import { updateUnlockContext, getUnlockContext } from "@/lib/block-system/feature-unlock";
 import { QuizOptions, parseChoiceAnswer } from "./quiz-options";
 import { QuizResult } from "./quiz-result";
@@ -195,8 +195,8 @@ export function QuizView({
 
   if (loading) {
     return (
-      <div className="flex-1 flex items-center justify-center p-8" data-testid="quiz-panel" role="status" aria-live="polite">
-        <SkeletonCard className="w-full max-w-md" />
+      <div data-testid="quiz-panel">
+        <BlockSkeleton type="quiz" />
       </div>
     );
   }
