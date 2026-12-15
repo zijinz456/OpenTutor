@@ -8,12 +8,17 @@ unavailable or data is insufficient.
 Phase 4: Learning Digital Twin
 """
 
+import json
 import logging
+import sqlite3
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -23,6 +28,10 @@ MIN_OBSERVATIONS_FOR_FIT = 15
 
 # Weekly job runs every Saturday; keep params alive through the full cycle (+1 day grace).
 _CACHE_TTL_SECONDS = 8 * 24 * 60 * 60
+
+# Durable copy of fitted params. The in-memory cache dies with the process.
+_BKT_NAMESPACE = "bkt_params"
+_BKT_KEY = "fitted"
 
 
 def _cache_key(user_id: uuid.UUID, course_id: uuid.UUID | None) -> str:
@@ -137,20 +146,21 @@ async def _collect_response_data(
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
 
-    # Pull from practice_results joined with problems for knowledge_points
+    # practice_results stores the answer time in answered_at, not created_at.
+    # Raw SQL also returns knowledge_points as text on SQLite, so parse it.
     rows = await db.execute(
         sa_text("""
             SELECT
                 pr.is_correct,
-                pr.created_at,
+                pr.answered_at,
                 pp.knowledge_points,
                 pp.content_node_id
             FROM practice_results pr
             JOIN practice_problems pp ON pr.problem_id = pp.id
             WHERE pr.user_id = :user_id
-              AND pr.created_at >= :cutoff
+              AND pr.answered_at >= :cutoff
               AND (:course_id IS NULL OR pp.course_id = :course_id)
-            ORDER BY pr.created_at ASC
+            ORDER BY pr.answered_at ASC
         """),
         {
             "user_id": str(user_id),
@@ -161,18 +171,42 @@ async def _collect_response_data(
 
     data = []
     for row in rows.fetchall():
-        # knowledge_points can be a list or null
-        concepts = row.knowledge_points or []
-        if not concepts and row.content_node_id:
-            concepts = [str(row.content_node_id)]
-        for concept in concepts:
+        for concept in _coerce_concepts(row.knowledge_points, row.content_node_id):
             data.append({
-                "concept": str(concept),
+                "concept": concept,
                 "correct": bool(row.is_correct),
-                "timestamp": row.created_at,
+                "timestamp": row.answered_at,
             })
 
     return data
+
+
+def _coerce_concepts(raw: Any, content_node_id: Any) -> list[str]:
+    """Turn a knowledge_points value into concept names.
+
+    ORM JSON columns come back parsed, but this trainer reads them with
+    text() so SQLite hands back the JSON string.
+    """
+    concepts = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            concepts = []
+        else:
+            try:
+                concepts = json.loads(text)
+            except json.JSONDecodeError:
+                concepts = [text]
+    if concepts is None:
+        concepts = []
+    if isinstance(concepts, str):
+        concepts = [concepts]
+    if not isinstance(concepts, (list, tuple)):
+        concepts = []
+    names = [str(item) for item in concepts if item not in (None, "")]
+    if not names and content_node_id:
+        names = [str(content_node_id)]
+    return names
 
 
 def _fit_with_pybkt(data: list[dict]) -> dict[str, dict[str, float]]:
@@ -245,9 +279,13 @@ async def train_bkt_params(
     if not data:
         return {}
 
-    fitted = _fit_with_pybkt(data)
+    # pyBKT's EM fit is synchronous and CPU-bound. Run it off the event loop.
+    import asyncio
+    fitted = await asyncio.to_thread(_fit_with_pybkt, data)
 
-    set_trained_params_cache(user_id, course_id, fitted)
+    trained_at = time.time()
+    set_trained_params_cache(user_id, course_id, fitted, trained_at_ts=trained_at)
+    await _persist_trained_params(db, user_id, course_id, fitted, trained_at)
 
     logger.info(
         "BKT training complete: user=%s course=%s concepts_fitted=%d",
@@ -256,14 +294,132 @@ async def train_bkt_params(
     return fitted
 
 
+async def _persist_trained_params(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID | None,
+    fitted: dict[str, dict[str, float]],
+    trained_at: float,
+) -> None:
+    """Write fitted params to agent_kv and commit them.
+
+    The weekly job does not commit this session itself. Without this commit
+    the fit exists only in process memory and disappears on restart.
+    """
+    from models.agent_kv import AgentKV
+
+    payload = {"params": fitted, "trained_at": trained_at}
+    conditions = [
+        AgentKV.user_id == user_id,
+        AgentKV.namespace == _BKT_NAMESPACE,
+        AgentKV.key == _BKT_KEY,
+    ]
+    if course_id is None:
+        conditions.append(AgentKV.course_id.is_(None))
+    else:
+        conditions.append(AgentKV.course_id == course_id)
+    result = await db.execute(select(AgentKV).where(*conditions))
+    row = result.scalars().first()
+    if row is None:
+        db.add(AgentKV(
+            user_id=user_id,
+            course_id=course_id,
+            namespace=_BKT_NAMESPACE,
+            key=_BKT_KEY,
+            value_json=payload,
+        ))
+    else:
+        row.value_json = payload
+        row.version = (row.version or 0) + 1
+    await db.commit()
+
+
 def get_trained_params(
     user_id: uuid.UUID,
     course_id: uuid.UUID | None,
     concept: str,
 ) -> dict[str, float] | None:
-    """Get cached trained params for a specific concept, or None."""
-    params = get_trained_params_cache(user_id, course_id) or {}
+    """Get trained params for a concept, from memory or the last persisted fit."""
+    params = get_trained_params_cache(user_id, course_id)
+    if params is None:
+        loaded = _load_persisted_params(user_id, course_id)
+        if loaded is None:
+            # Remember the miss so a mastery pass does not reopen the database
+            # once per concept. A later train_bkt_params call overwrites this.
+            set_trained_params_cache(user_id, course_id, {})
+            return None
+        set_trained_params_cache(
+            user_id,
+            course_id,
+            loaded["params"],
+            trained_at_ts=loaded["trained_at"],
+        )
+        params = get_trained_params_cache(user_id, course_id)
+        if params is None:
+            # Persisted fit is older than the cache TTL. Don't re-read it per concept.
+            set_trained_params_cache(user_id, course_id, {})
+            return None
     return params.get(concept)
+
+
+def _load_persisted_params(
+    user_id: uuid.UUID,
+    course_id: uuid.UUID | None,
+) -> dict[str, Any] | None:
+    """Read the committed fit without using the async engine.
+
+    Called from synchronous mastery code that may already be on the event
+    loop, so this opens a short read-only SQLite connection of its own.
+    """
+    try:
+        from config import settings
+        from sqlalchemy.engine import make_url
+
+        url = make_url(settings.database_url)
+        if not url.drivername.startswith("sqlite"):
+            return None
+        database = url.database
+        if not database or database == ":memory:":
+            return None
+        path = Path(database).expanduser()
+        if not path.is_file():
+            return None
+        uri = "file:" + quote(str(path.resolve()), safe="/:") + "?mode=ro"
+        with sqlite3.connect(uri, uri=True, timeout=0.5) as conn:
+            if course_id is None:
+                row = conn.execute(
+                    """
+                    SELECT value_json FROM agent_kv
+                    WHERE user_id = ? AND namespace = ? AND key = ? AND course_id IS NULL
+                    """,
+                    (str(user_id), _BKT_NAMESPACE, _BKT_KEY),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT value_json FROM agent_kv
+                    WHERE user_id = ? AND namespace = ? AND key = ? AND course_id = ?
+                    """,
+                    (str(user_id), _BKT_NAMESPACE, _BKT_KEY, str(course_id)),
+                ).fetchone()
+    except (OSError, sqlite3.Error, ValueError):
+        logger.debug("Persisted BKT params unavailable", exc_info=True)
+        return None
+    if not row or row[0] is None:
+        return None
+    raw = row[0]
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    params = raw.get("params")
+    trained_at = raw.get("trained_at")
+    if not isinstance(params, dict) or not isinstance(trained_at, (int, float)):
+        return None
+    return {"params": params, "trained_at": float(trained_at)}
 
 
 def compute_mastery_with_trained_params(

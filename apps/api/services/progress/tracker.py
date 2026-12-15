@@ -15,7 +15,7 @@ import inspect
 from datetime import datetime, timezone
 
 from sqlalchemy import select, func
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.progress import LearningProgress
@@ -55,19 +55,33 @@ async def get_or_create_progress(
     else:
         query = query.where(LearningProgress.content_node_id.is_(None))
 
-    result = await db.execute(query)
-    progress = result.scalar_one_or_none()
+    result = await db.execute(query.limit(1))
+    progress = result.scalars().first()
+    if progress is not None:
+        return progress
 
-    if not progress:
-        progress = LearningProgress(
-            user_id=user_id,
-            course_id=course_id,
-            content_node_id=content_node_id,
-        )
-        add_result = db.add(progress)
-        if inspect.isawaitable(add_result):
-            await add_result
-        await db.flush()
+    progress = LearningProgress(
+        user_id=user_id,
+        course_id=course_id,
+        content_node_id=content_node_id,
+    )
+    try:
+        # Savepoint so a unique-constraint race does not roll back the caller's turn.
+        async with db.begin_nested():
+            add_result = db.add(progress)
+            if inspect.isawaitable(add_result):
+                await add_result
+            await db.flush()
+    except IntegrityError:
+        try:
+            db.expunge(progress)
+        except InvalidRequestError:
+            pass
+        result = await db.execute(query.limit(1))
+        existing = result.scalars().first()
+        if existing is None:
+            raise
+        return existing
 
     return progress
 
@@ -156,13 +170,20 @@ async def update_quiz_result(
 
 
 def _apply_fsrs_review(progress: LearningProgress, is_correct: bool) -> None:
-    """Apply FSRS review to update spaced repetition fields."""
+    """Apply FSRS review to update spaced repetition fields.
+
+    Elapsed time comes from last_reviewed_at. last_studied_at also moves when
+    the student reads without reviewing, so using it as the last review made
+    every study session look like a same-day review. Rows written before
+    last_reviewed_at existed fall back to last_studied_at once.
+    """
+    last_review = getattr(progress, "last_reviewed_at", None) or progress.last_studied_at
     card = FSRSCard(
         difficulty=progress.fsrs_difficulty,
         stability=progress.fsrs_stability,
         reps=progress.fsrs_reps,
         lapses=progress.fsrs_lapses,
-        last_review=progress.last_studied_at,
+        last_review=last_review,
         due=progress.next_review_at,
         state=progress.fsrs_state,
     )
@@ -176,6 +197,7 @@ def _apply_fsrs_review(progress: LearningProgress, is_correct: bool) -> None:
     progress.fsrs_state = updated_card.state
     progress.next_review_at = updated_card.due
     progress.interval_days = max(1, round(updated_card.stability)) if updated_card.stability > 0 else 0
+    progress.last_reviewed_at = now
     progress.last_studied_at = now
 
 

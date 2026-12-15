@@ -127,6 +127,19 @@ def _next_stability(
     return max(new_s, 0.1)
 
 
+def _same_day_params_active(w: list[float] | None = None) -> bool:
+    """True when FSRS-5 same-day weights are actually trained.
+
+    The default parameter set leaves w17-w19 at 0. Plugging those into the
+    same-day formula is an identity (stability never moves), which is not
+    the standard next-interval update.
+    """
+    weights = DEFAULT_W if w is None else w
+    if len(weights) <= 19:
+        return False
+    return not (weights[17] == 0 and weights[18] == 0 and weights[19] == 0)
+
+
 def _same_day_stability(
     s: float,
     rating: int,
@@ -136,10 +149,12 @@ def _same_day_stability(
 
     FSRS-5 addition: S' = S * exp(w17 * (G - 3 + w18)) * S^(-w19)
     Prevents stability inflation from multiple intra-day reviews.
+
+    Callers must use the standard stability formula when
+    ``_same_day_params_active`` is false. Zero weights make this formula
+    return ``s`` unchanged, which is not a meaningful review update.
     """
-    if len(w) <= 19 or (w[17] == 0 and w[18] == 0 and w[19] == 0):
-        return s  # Fallback to standard behavior if params not set
-    new_s = s * math.exp(w[17] * (rating - 3 + w[18])) * pow(s, -w[19])
+    new_s = s * math.exp(w[17] * (rating - 3 + w[18])) * pow(max(s, 0.1), -w[19])
     return max(new_s, 0.1)
 
 
@@ -267,14 +282,17 @@ def review_card(
         card.stability = _initial_stability(rating)
         card.state = "learning" if rating < 3 else "review"
     else:
-        # Subsequent reviews — compute new values from OLD state before mutating
-        r = _retrievability(elapsed_days, card.stability)
-        new_d = _next_difficulty(card.difficulty, rating)
-        if elapsed_days < 1.0 and card.reps > 0:
-            # Same-day review — use FSRS-5 formula to prevent stability inflation
-            new_s = _same_day_stability(card.stability, rating)
+        # Subsequent reviews — compute new values from OLD state before mutating.
+        # Read weights at call time so tests and future training can replace DEFAULT_W.
+        w = DEFAULT_W
+        r = _retrievability(elapsed_days, card.stability, w)
+        new_d = _next_difficulty(card.difficulty, rating, w)
+        if elapsed_days < 1.0 and card.reps > 0 and _same_day_params_active(w):
+            # Trained FSRS-5 same-day weights. Zero weights fall through to the
+            # standard formula; returning the old stability froze scheduling.
+            new_s = _same_day_stability(card.stability, rating, w)
         else:
-            new_s = _next_stability(card.difficulty, card.stability, r, rating)
+            new_s = _next_stability(card.difficulty, card.stability, r, rating, w)
         card.difficulty = new_d
         card.stability = new_s
 

@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
-from libs.exceptions import AppError, NotFoundError, reraise_as_app_error
+from libs.exceptions import NotFoundError, reraise_as_app_error
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -25,7 +25,7 @@ router = APIRouter()
 class GenerateRequest(BaseModel):
     course_id: uuid.UUID
     content_node_id: uuid.UUID | None = None
-    count: int = 5
+    count: int = Field(default=5, ge=1, le=20)
     mode: str | None = None  # learning mode: course_following, self_paced, exam_prep, maintenance
 
 
@@ -44,13 +44,18 @@ class SaveGeneratedFlashcardsRequest(BaseModel):
 
 
 @router.post("/generate", summary="Generate flashcards", description="Generate flashcards from course content using LLM and FSRS scheduling.")
-async def generate_flashcards(body: GenerateRequest, db: AsyncSession = Depends(get_db)):
+async def generate_flashcards(
+    body: GenerateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Generate flashcards from course content using LLM + FSRS."""
-    from services.spaced_repetition.flashcards import generate_flashcards
+    from services.spaced_repetition.flashcards import generate_flashcards as generate_flashcard_set
 
+    await get_course_or_404(db, body.course_id, user_id=user.id)
     await ensure_llm_ready("Flashcard generation")
     try:
-        cards = await generate_flashcards(
+        cards = await generate_flashcard_set(
             db, body.course_id, body.content_node_id, body.count, mode=body.mode
         )
     except (ConnectionError, TimeoutError, ValueError, KeyError, RuntimeError) as exc:
@@ -83,15 +88,31 @@ async def review_flashcard_endpoint(
                 GeneratedAsset.batch_id == body.batch_id,
                 GeneratedAsset.user_id == user.id,
                 GeneratedAsset.is_archived == False,  # noqa: E712
-            )
+            ).order_by(GeneratedAsset.version.desc()).limit(1)
         )
-        asset = result.scalar_one_or_none()
-        if asset and asset.content:
-            cards = asset.content.get("cards", [])
-            if 0 <= body.card_index < len(cards):
-                cards[body.card_index]["fsrs"] = updated_card.get("fsrs", {})
-                # SQLAlchemy needs the JSON column reassigned to detect the mutation
-                asset.content = {**asset.content, "cards": cards}
+        asset = result.scalars().first()
+        if asset is None:
+            # Older clients received GeneratedAsset.id in the batch_id field.
+            by_id = await db.execute(
+                select(GeneratedAsset).where(
+                    GeneratedAsset.id == body.batch_id,
+                    GeneratedAsset.user_id == user.id,
+                    GeneratedAsset.is_archived == False,  # noqa: E712
+                )
+            )
+            asset = by_id.scalar_one_or_none()
+        if asset and isinstance(asset.content, dict):
+            # Copy before editing. Mutating the loaded JSON in place changes
+            # the value SQLAlchemy is already tracking, so a later reassignment
+            # looks identical and the review is never written.
+            original = asset.content
+            cards = list(original.get("cards") or [])
+            if 0 <= body.card_index < len(cards) and isinstance(cards[body.card_index], dict):
+                cards[body.card_index] = {
+                    **cards[body.card_index],
+                    "fsrs": dict(updated_card.get("fsrs") or {}),
+                }
+                asset.content = {**original, "cards": cards}
 
     # Emit standardized learning event for analytics + plugin hooks
     try:
@@ -300,22 +321,24 @@ async def get_due_flashcards(
 
     for batch in batches:
         cards = (batch.content or {}).get("cards", [])
-        for card in cards:
+        for index, card in enumerate(cards):
+            # Review persists by GeneratedAsset.batch_id + card_index, not by the row id.
+            scheduled = {**card, "batch_id": str(batch.batch_id), "card_index": index}
             fsrs = card.get("fsrs")
             if not fsrs:
                 # New card — always due
-                due_cards.append({**card, "batch_id": str(batch.id)})
+                due_cards.append(scheduled)
             else:
                 due_str = fsrs.get("due")
                 if due_str:
                     try:
                         due_dt = datetime.fromisoformat(due_str.replace("Z", "+00:00"))
                         if due_dt <= now:
-                            due_cards.append({**card, "batch_id": str(batch.id)})
+                            due_cards.append(scheduled)
                     except (ValueError, TypeError):
-                        due_cards.append({**card, "batch_id": str(batch.id)})
+                        due_cards.append(scheduled)
                 else:
-                    due_cards.append({**card, "batch_id": str(batch.id)})
+                    due_cards.append(scheduled)
 
     # Adjust card order based on cognitive load (easier cards first when loaded)
     try:

@@ -12,7 +12,7 @@ import uuid
 from typing import Optional
 from datetime import datetime
 
-from sqlalchemy import String, DateTime, ForeignKey, Text, Float, Integer, Boolean, func
+from sqlalchemy import String, DateTime, ForeignKey, Text, Float, Integer, Boolean, Index, UniqueConstraint, func, text
 from models.compat import CompatUUID, CompatJSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -23,6 +23,25 @@ class LearningProgress(Base):
     """Tracks learning progress per content node."""
 
     __tablename__ = "learning_progress"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "course_id",
+            "content_node_id",
+            name="uq_learning_progress_user_course_node",
+        ),
+        # Course-level rows store a NULL content_node_id. A plain UNIQUE
+        # constraint treats those NULLs as distinct, so this partial index
+        # is what makes the course-level upsert actually conflict.
+        Index(
+            "uq_learning_progress_course_level",
+            "user_id",
+            "course_id",
+            unique=True,
+            sqlite_where=text("content_node_id IS NULL"),
+            postgresql_where=text("content_node_id IS NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("users.id", ondelete="CASCADE"))
@@ -58,6 +77,12 @@ class LearningProgress(Base):
     fsrs_state: Mapped[str] = mapped_column(String(20), default="new")  # new|learning|review|relearning
 
     last_studied_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # FSRS elapsed time. Distinct from last_studied_at, which also moves on
+    # study sessions that are not reviews.
+    last_reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Comprehension probes and other per-node notes. Not a substitute for
+    # the content node title, which lives on course_content_tree.
+    metadata_json: Mapped[Optional[dict]] = mapped_column(CompatJSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

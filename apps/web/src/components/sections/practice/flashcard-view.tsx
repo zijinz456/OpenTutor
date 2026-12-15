@@ -154,7 +154,8 @@ export function FlashcardView({
       if (!card || submitting) return;
       setSubmitting(true);
       try {
-        await reviewFlashcard(card, value);
+        const cardIndex = "card_index" in card ? card.card_index : undefined;
+        await reviewFlashcard(card, value, card.batch_id, cardIndex);
       } catch {
         setReviewError(reviewFailedLabel);
         setTimeout(() => setReviewError(null), 3000);

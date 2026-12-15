@@ -24,6 +24,7 @@ from services.progress.tracker import (
     get_course_progress,
     get_or_create_progress,
     update_quiz_result,
+    update_study_time,
 )
 
 
@@ -53,6 +54,8 @@ def _make_progress(**overrides):
         "fsrs_lapses": 0,
         "fsrs_state": "new",
         "last_studied_at": None,
+        "last_reviewed_at": None,
+        "metadata_json": None,
     }
     defaults.update(overrides)
     p = MagicMock()
@@ -91,6 +94,7 @@ def test_fsrs_correct_increases_stability():
     assert progress.fsrs_state == "review"
     assert progress.next_review_at is not None
     assert progress.last_studied_at is not None
+    assert progress.last_reviewed_at == progress.last_studied_at
 
 
 def test_fsrs_incorrect_sets_relearning():
@@ -127,6 +131,84 @@ def test_fsrs_new_card_incorrect_transitions_to_learning():
     # Let's verify what actually happens
     assert progress.fsrs_reps == 1
     assert progress.interval_days >= 1
+
+
+def test_fsrs_review_uses_last_reviewed_at_not_a_later_study_session():
+    """Studying without a review must not reset the FSRS elapsed interval."""
+    from services.spaced_repetition.fsrs import FSRSCard, review_card
+
+    reviewed = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    studied = datetime(2026, 6, 11, 23, tzinfo=timezone.utc)
+    progress = _make_progress(
+        fsrs_stability=5.0,
+        fsrs_reps=3,
+        fsrs_state="review",
+        last_reviewed_at=reviewed,
+        last_studied_at=studied,
+    )
+    fixed_now = datetime(2026, 6, 12, tzinfo=timezone.utc)
+    with patch("services.progress.tracker._utcnow", return_value=fixed_now):
+        _apply_fsrs_review(progress, is_correct=True)
+
+    expected, _ = review_card(
+        FSRSCard(
+            difficulty=5.0,
+            stability=5.0,
+            reps=3,
+            state="review",
+            last_review=reviewed,
+        ),
+        rating=3,
+        now=fixed_now,
+    )
+    assert progress.fsrs_stability == pytest.approx(expected.stability)
+    assert progress.last_reviewed_at == fixed_now
+
+
+def test_fsrs_legacy_row_falls_back_to_last_studied_at_once():
+    """Rows from before last_reviewed_at existed still schedule from last_studied_at."""
+    from services.spaced_repetition.fsrs import FSRSCard, review_card
+
+    studied = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    progress = _make_progress(
+        fsrs_stability=5.0,
+        fsrs_reps=3,
+        fsrs_state="review",
+        last_reviewed_at=None,
+        last_studied_at=studied,
+    )
+    fixed_now = datetime(2026, 6, 12, tzinfo=timezone.utc)
+    with patch("services.progress.tracker._utcnow", return_value=fixed_now):
+        _apply_fsrs_review(progress, is_correct=True)
+
+    expected, _ = review_card(
+        FSRSCard(
+            difficulty=5.0,
+            stability=5.0,
+            reps=3,
+            state="review",
+            last_review=studied,
+        ),
+        rating=3,
+        now=fixed_now,
+    )
+    assert progress.fsrs_stability == pytest.approx(expected.stability)
+    assert progress.last_reviewed_at == fixed_now
+
+
+@pytest.mark.asyncio
+async def test_study_time_does_not_move_last_review():
+    reviewed = datetime(2026, 5, 1, tzinfo=timezone.utc)
+    progress = _make_progress(last_reviewed_at=reviewed, time_spent_minutes=0)
+    with patch(
+        "services.progress.tracker.get_or_create_progress",
+        new_callable=AsyncMock,
+        return_value=progress,
+    ):
+        await update_study_time(AsyncMock(), uuid.uuid4(), uuid.uuid4(), None, 5)
+    assert progress.last_reviewed_at == reviewed
+    assert progress.time_spent_minutes == 5
+    assert progress.last_studied_at is not None
 
 
 def test_fsrs_difficulty_stays_bounded():

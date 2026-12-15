@@ -11,12 +11,14 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from libs.exceptions import NotFoundError
 from models.content import CourseContentTree
-from models.progress import LearningProgress
 from services.llm.router import get_llm_client
 from services.spaced_repetition.fsrs import FSRSCard, review_card
 
 logger = logging.getLogger(__name__)
+
+MAX_FLASHCARD_COUNT = 20
 
 FLASHCARD_PROMPT = """Generate flashcards from this educational content.
 
@@ -60,13 +62,21 @@ async def generate_flashcards(
     If content_node_id is provided, generates from that specific node.
     Otherwise, generates from the most recent content.
     """
-    # Get content
+    count = min(max(int(count), 1), MAX_FLASHCARD_COUNT)
+
+    # Get content. A requested node must belong to this course; looking up by
+    # id alone would generate cards from another course's material.
     if content_node_id:
         result = await db.execute(
-            select(CourseContentTree).where(CourseContentTree.id == content_node_id)
+            select(CourseContentTree).where(
+                CourseContentTree.id == content_node_id,
+                CourseContentTree.course_id == course_id,
+            )
         )
-        nodes = [result.scalar_one_or_none()]
-        nodes = [n for n in nodes if n]
+        node = result.scalar_one_or_none()
+        if node is None:
+            raise NotFoundError("Content node", content_node_id)
+        nodes = [node]
     else:
         result = await db.execute(
             select(CourseContentTree)
@@ -100,6 +110,7 @@ async def generate_flashcards(
     if not isinstance(flashcards, list):
         logger.warning("Failed to parse flashcard JSON, returning empty")
         flashcards = []
+    flashcards = [card for card in flashcards if isinstance(card, dict)][:count]
 
     # Add metadata
     for i, card in enumerate(flashcards):

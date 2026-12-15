@@ -252,6 +252,7 @@ async def cross_course_linking_job():
     for user_id in user_ids:
         try:
             async with async_session() as db:
+                from models.content import CourseContentTree
                 from models.course import Course
                 from models.progress import LearningProgress
 
@@ -262,17 +263,24 @@ async def cross_course_linking_job():
                 if len(courses) < 2:
                     continue
 
-                # Collect knowledge points per course with mastery
+                # Collect knowledge points per course with mastery.
+                # The concept label is the content node title; LearningProgress
+                # does not store content_node_title.
                 course_concepts: dict[str, list[dict]] = {}
                 for course_id, course_name in courses:
                     progress_result = await db.execute(
-                        select(LearningProgress).where(
+                        select(LearningProgress, CourseContentTree.title)
+                        .outerjoin(
+                            CourseContentTree,
+                            LearningProgress.content_node_id == CourseContentTree.id,
+                        )
+                        .where(
                             LearningProgress.user_id == user_id,
                             LearningProgress.course_id == course_id,
                         )
                     )
-                    for lp in progress_result.scalars().all():
-                        label = (lp.content_node_title or "").lower().strip()
+                    for lp, title in progress_result.all():
+                        label = (title or "").lower().strip()
                         if not label or len(label) < 3:
                             continue
                         course_concepts.setdefault(label, []).append({
