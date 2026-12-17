@@ -2,17 +2,17 @@
 # SQLite-only local mode.
 
 # Core
-fastapi==0.136.3
+fastapi==0.168.0
 starlette>=1.3.1,<2.0
-uvicorn[standard]==0.34.0
-python-multipart==0.0.32
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
 pydantic>=2.11.0,<3.0.0
 pydantic-settings>=2.7.1,<3.0.0
 
 # Database
-sqlalchemy[asyncio]==2.0.47
+sqlalchemy[asyncio]==2.1.10
 aiosqlite>=0.20.0
-alembic==1.14.1
+alembic==1.20.1
 
 # LLM Providers
 openai>=2.8.0,<3.0.0
@@ -21,15 +21,15 @@ anthropic==0.46.0
 # File Parsing — host-safe baseline
 lxml>=6.1.3,<7.0
 lxml-html-clean>=0.4.7
-beautifulsoup4==4.12.3
-trafilatura==2.3.1
+beautifulsoup4==4.15.0
+trafilatura==2.4.0
 python-pptx==1.0.2
-python-docx==1.1.2
+python-docx==1.2.0
 pillow>=13.0.0
 filetype==1.2.0
 
 # Token counting & content trimming
-tiktoken==0.7.0
+tiktoken==0.14.0
 
 # Content dedup
 xxhash==3.6.0
@@ -55,7 +55,7 @@ pyyaml>=6.0
 structlog>=24.4.0
 
 # Utilities
-tenacity==9.0.0
-httpx==0.28.1
+tenacity==9.2.1
+httpx==0.29.0
 python-dotenv==1.2.4
 sse-starlette==2.2.1
