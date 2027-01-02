@@ -64,7 +64,7 @@ async def _generate_quiz(parameters: dict[str, Any], ctx: Any, db: AsyncSession)
 
     from services.parser.quiz import extract_questions
 
-    problems = await extract_questions(content, title, ctx.course_id)
+    problems = (await extract_questions(content, title, ctx.course_id)).problems
     if not problems:
         return ToolResult(success=True, output="No questions could be extracted from the content.")
 
